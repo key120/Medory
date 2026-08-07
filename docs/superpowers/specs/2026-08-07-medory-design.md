@@ -109,6 +109,8 @@ Medory/
 │     │  │     ├─ types.ts    # LLMProvider 接口
 │     │  │     └─ openai-compatible.ts
 │     │  ├─ prompts/          # system prompt + 免责模板
+│     │  ├─ config/
+│     │  │  └─ medical-terms.ts  # 指标归一化词典（name_norm 映射）
 │     │  └─ queue.ts          # 解析 Consumer
 │     ├─ migrations/          # D1 SQL 迁移
 │     └─ wrangler.toml
@@ -240,6 +242,19 @@ CREATE TABLE messages (
 CREATE INDEX idx_msgs_conv ON messages(conversation_id, created_at);
 ```
 
+#### JSON 字段格式约定
+
+| 字段 | 格式 |
+|---|---|
+| `members.chronic_conditions` | `string[]`，如 `["高血压","2型糖尿病"]` |
+| `members.allergies` | `string[]` |
+| `members.long_term_meds` | `string[]` |
+| `documents.payload` | 按 doc_type 动态，见 3.4 节 |
+| `messages.citations` | `[{docId, chunkId, docName, docDate, quote}]` |
+| `messages.token_usage` | `{prompt: number, completion: number}` |
+
+**conversations.title 缺省值**：POST 时不传 `title`，自动生成为 `"与{memberName}的会话 · {date}"`。
+
 ### 3.2 四道隔离防线
 
 任何一道单独失效都不会导致串档。
@@ -264,6 +279,32 @@ export const requireMemberAccess: MiddlewareHandler = async (c, next) => {
 ```
 
 下游 service 一律从 `c.get('memberId')` 取值，**禁止从 body/query 读 memberId**。此约束写进 CLAUDE.md 并用 lint 规则兜底。
+
+`requireMemberAccess` 只验证"该成员属于当前用户"，**不验证资源 ID 与成员的从属关系**。因此 `:docId` / `:convId` 相关的端点必须再叠加一层守卫，防止跨成员访问特定资源（例如 `GET /members/B/documents/A的docId`）：
+
+```ts
+export const requireDocumentAccess: MiddlewareHandler = async (c, next) => {
+  const memberId = c.get('memberId')               // 来自 requireMemberAccess
+  const docId = c.req.param('docId')
+  const row = await c.env.DB
+    .prepare('SELECT id FROM documents WHERE id = ? AND member_id = ?')
+    .bind(docId, memberId).first()
+  if (!row) return c.json({ error: 'NOT_FOUND' }, 404)
+  await next()
+}
+
+export const requireConversationAccess: MiddlewareHandler = async (c, next) => {
+  const memberId = c.get('memberId')
+  const convId = c.req.param('convId')
+  const row = await c.env.DB
+    .prepare('SELECT id FROM conversations WHERE id = ? AND member_id = ?')
+    .bind(convId, memberId).first()
+  if (!row) return c.json({ error: 'NOT_FOUND' }, 404)
+  await next()
+}
+```
+
+这两个守卫叠加在 `requireMemberAccess` 之后（具体端点见第 7 节标注），构成第 2 道防线的完整形态。
 
 **第 3 道 · 检索层双重过滤 + 运行时断言**
 
@@ -360,9 +401,10 @@ async function retrieve(memberId: string, queryVec: number[]) {
 
 ```
 1. 前端选择文件（拖拽/多选）→ 校验 mime+size，HEIC 前端转码
-2. POST .../documents/presign → Worker 算 r2_key、查 sha256 去重、返回 presigned PUT URL + documentId
+2. POST .../documents/presign → Worker 算 r2_key、查 sha256 去重、**预写 documents 行**(parse_status=pending)
+   → 返回 presigned PUT URL + documentId；sha256 命中时返回 `{ duplicate: true }`，前端提示"已有相同文件，确认继续上传吗？"
 3. 浏览器 PUT 文件 → R2（并发 3，带进度条）
-4. POST .../documents/:docId/complete → 写 documents 行(pending) + 投递 Queue
+4. POST .../documents/:docId/complete → 校验 R2 对象存在 + **服务端重算 sha256 与 presign 时一致**（防伪造）→ 投递 Queue
 5. 前端 SSE 订阅解析状态 → 列表实时更新徽标
 ```
 
@@ -417,6 +459,10 @@ Queue consumer 是解析唯一入口，单条消息处理一个文档：
 
 用 `response_format: json_object`（OpenAI 兼容通用），zod schema 校验；字段缺失容忍（设 null），类型错误触发一次重试并在 prompt 附错误信息。
 
+**失败状态判定**：
+- ④a 失败（vision 调用失败、返回 JSON 不合法或 content_md 为空）→ `parse_status = failed`，完全不参与检索。
+- ④b 失败（结构化提取失败或 JSON 不合法）→ `parse_status = partial`，content_md 已入库，仍可检索引用。
+
 ### 4.4 分块策略
 
 医疗文档结构化区块多，不用固定字符窗口硬切：
@@ -428,7 +474,7 @@ Queue consumer 是解析唯一入口，单条消息处理一个文档：
   [妈妈 · 2026-03-14 · 浙一医院 内分泌科 · 化验单]
   <块正文>
   ```
-- 表格行数多时按行分组切，表头随每块携带。
+- 表格行数多时按行分组切，表头随每块携带。例：50 行检验项目表格，表头 1 行，每 20 行切一块，每块前拼上下文头 + 表头 → 共 3 块。
 
 Vectorize 配置：`dimensions` 随 embedding 模型（bge-m3 为 1024），`metric: cosine`，metadata 索引 `member_id`、`doc_date`。
 
@@ -440,6 +486,7 @@ Vectorize 配置：`dimensions` 随 embedding 模型（bge-m3 为 1024），`met
 - 只有 `failed`（连全文都没拿到）才完全不参与检索。
 - `partial`（有全文无结构化）仍参与检索。
 - **解析失败/部分成功的文档仍在列表可见、原件可下载**，前端显示"重试"按钮，重试即重新入队。
+- **重试副作用**：重试会清空该文档已有的 chunks 与 facts，重新解析后重建；Vectorize 中旧向量按 document_id metadata 批量删除，防止残留脏索引。
 
 ### 4.6 成本与时延预期
 
@@ -475,6 +522,11 @@ Vectorize 配置：`dimensions` 随 embedding 模型（bge-m3 为 1024），`met
 
 三层结果合并去重后进入 Prompt。检索层严格执行第 3.2 节第 3 道防线。
 
+**查询路由规则**：
+1. 问题包含高频指标关键词（血糖/血压/血脂/肝功/肾功/糖化血红蛋白等）且涉及"变化/趋势/对比/最近" → 优先走 ② facts 聚合，③ 语义检索兜底。
+2. 其余开放式问题 → 以 ③ 语义检索为主。
+3. ① 档案画像每次必读，不受路由影响。
+
 ### 5.2 会话上下文组装
 
 ```
@@ -484,10 +536,16 @@ system prompt（含成员身份声明 + 免责约束）
   ↓
 检索到的 facts + 语义片段（带来源标记 [docId:chunkId]）
   ↓
-历史消息（最近 N 轮，超出则截断）
+历史消息（最近 10 轮，超出则截断）
   ↓
 用户当前问题
 ```
+
+**关键区分——UI 显示 ≠ 模型上下文**：
+
+- **存储**：所有消息（无论多少轮）都落库在 `messages` 表，前端从数据库读取，**UI 上完整显示全部历史**，不做截断。
+- **模型上下文**：发送给模型的对话历史仅保留**最近 10 轮**（user + assistant 算 1 轮），超出部分不进模型上下文，模型"看不到"更早内容——它每次回答只基于当前 prompt 组装的内容。
+- **影响**：超过 10 轮后，用户问"上次提到的那个药名"，模型可能答不上来（上下文里没有），但用户自己在 UI 上随时能翻到那条历史。医疗咨询单次会话很少超过 10 轮，此参数可调；若需更长"记忆"，后期可加摘要压缩。
 
 ### 5.3 引用与溯源
 
@@ -566,6 +624,10 @@ POST   /api/members/:memberId/conversations/:convId/messages   → SSE 流式回
 
 每个涉及健康数据的路由都带 `:memberId` 且过 `requireMemberAccess`，无例外。
 
+**叠加守卫**（第 2 道防线完整形态，见 3.2 节）：
+- `documents/:docId/*`（complete / file / 详情 / reparse / 删除）再叠加 `requireDocumentAccess`
+- `conversations/:convId/*`（历史 / 重命名 / 删除 / 发消息）再叠加 `requireConversationAccess`
+
 ---
 
 ## 8. 前端页面结构（桌面优先）
@@ -635,6 +697,8 @@ bucket_name = "medory-files"
 [[vectorize]]
 binding = "VECTORIZE"
 index_name = "medory-chunks"
+dimensions = 1024          # 与 EMBED_MODEL 输出维度一致（bge-m3 为 1024）
+metric = "cosine"
 
 [[queues.producers]]
 binding = "PARSE_QUEUE"
@@ -644,13 +708,15 @@ queue = "medory-parse"
 queue = "medory-parse"
 max_batch_size = 1
 max_retries = 3
+max_concurrency = 3        # 限制并发，防止外部模型 rate limit
+message_timeout = 300000   # 单条消息处理超时 5 分钟
 dead_letter_queue = "medory-parse-dlq"
 
 [ai]
 binding = "AI"
 
 [vars]
-AI_GATEWAY_URL = "https://gateway.ai.cloudflare.com/v1/{account}/medory"
+AI_GATEWAY_URL = "https://gateway.ai.cloudflare.com/v1/{account}/medory"  # {account} 替换为 Cloudflare Account ID（Dashboard 获取）
 CHAT_MODEL   = "..."      # 用户提供
 VISION_MODEL = "..."      # 用户提供
 EMBED_MODEL  = "..."      # 用户提供，或 @cf/baai/bge-m3
@@ -729,6 +795,13 @@ interface LLMProvider {
 - **隔离专项测试**单列：每次 CI 跑"成员 A 提问绝不返回成员 B 数据"的断言，作为不可回退的红线。主力在 API 层直接断言，比 E2E 快、进 CI、覆盖所有分支。
 - chrome-devtools 负责"现场看对不对"与调试；用户手头有此工具，MVP 阶段不需要 Playwright。
 
+**隔离专项测试须覆盖的红线用例**（M1 起进 CI）：
+1. 成员 A 的文档/会话/facts 检索，绝不返回成员 B 的任何数据。
+2. 跨成员访问特定资源（`GET /members/B/documents/{A的docId}`）返回 404。
+3. 从 body/query 传入伪造 memberId 不生效（只认 URL 经中间件校验的值）。
+4. `CrossMemberLeakError` 在检索层被触发时，请求失败而非降级返回污染结果。
+5. 删除成员后，其 R2 原件、Vectorize 向量、D1 记录全部级联清除。
+
 ---
 
 ## 10. 关键设计决策记录
@@ -737,6 +810,7 @@ interface LLMProvider {
 |---|---|---|
 | 隔离冲突时的行为 | 宁可报错，不返回污染答案 | 医疗场景串档风险 > 一次错误提示 |
 | memberId 来源 | 仅从 URL 经中间件校验后取，禁读 body/query | 消除越权入口 |
+| 资源级访问控制 | docId/convId 端点叠加 requireDocumentAccess / requireConversationAccess | 防跨成员访问特定资源 |
 | 患者姓名校验 | MVP 不做，用户主动把关，资料一律参与检索 | 用户明确要求，降低 MVP 复杂度 |
 | 结构化 Schema | 三层（公共信封 / 类型 payload / facts 兜底）+ 全文兜底 | 兼容任意文档类型，信息不丢 |
 | 解析 | 两阶段（vision 转录 + text 结构化） | prompt 不臃肿、成本低、优雅降级 |
