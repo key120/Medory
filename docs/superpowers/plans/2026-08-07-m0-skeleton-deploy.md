@@ -984,7 +984,7 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 **Spec coverage（规格 9.4 M0）：**
 - "初始化 monorepo，Pages + Workers 空壳部署上线" → Task 1/3/5 + Task 8 ✅
 - "D1 建库 + 首个迁移" → Task 3（迁移文件）+ Task 8 Step 3/5 ✅
-- "R2/Vectorize/Queues 绑定验证" → **M0 不含**。规格此句列在 M0，但这些绑定的真正使用在 M2（上传解析）。M0 若空绑定会因无实际用途而徒增配置噪音。**决策：M0 只落 D1 绑定；R2/Vectorize/Queues 绑定推迟到 M2 首次使用时随任务加入并验证。** 此偏差已在此记录，待你确认。
+- "R2/Vectorize/Queues 绑定验证" → **M0 不含**。规格此句列在 M0，但这些绑定的真正使用在 M2（上传解析）。M0 若空绑定会因无实际用途而徒增配置噪音。**决策（已与用户确认）：M0 只落 D1 绑定；R2/Vectorize/Queues 绑定推迟到 M2 首次使用时随任务加入并验证。**
 - "GET /api/health 走通全链路" → Task 4 + Task 8 Step 7 ✅
 - "线上可访问，健康检查返回数据库时间戳" → M0 验收清单 ✅
 
@@ -992,4 +992,6 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 
 **Type consistency:** `HealthResponse`（Task 2）→ Task 4 路由构造、Task 6 前端消费，字段 `status`/`db_time`/`now` 三处一致；`Env`（Task 3）→ Task 4 泛型参数一致。
 
-**已知偏差（待你确认）：** 上面 Spec coverage 第 3 点 —— R2/Vectorize/Queues 绑定推迟到 M2。
+**已确认的偏差（用户已同意）：**
+1. R2/Vectorize/Queues 绑定推迟到 M2（M0 只落 D1 绑定）。
+2. 同域部署放到 M1；M0 线上验收以 Task 8 Step 7 的 Worker 直连 curl 为准，Pages 部署仅验证前端可访问。
