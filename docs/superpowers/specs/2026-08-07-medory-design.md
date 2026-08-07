@@ -727,13 +727,9 @@ POST   /api/members/:memberId/conversations/:convId/messages   → SSE 流式回
 
 ### 8.8 UI 设计规范执行规则
 
-前端开发开始前，必须在项目根目录执行：
+项目根目录已经生成 `DESIGN.md`，后续所有前端 UI 与交互实现必须先阅读并严格遵循该文件中的设计规范。实施计划、组件开发、页面开发和前端评审均以现有 `DESIGN.md` 为设计基线，**不再重复执行** `npx getdesign@latest add starbucks`。
 
-```bash
-npx getdesign@latest add starbucks
-```
-
-该命令生成项目根目录的 `DESIGN.md`。后续前端 UI 与交互实现必须先阅读并遵循 `DESIGN.md` 中的设计规范；如原型稿与设计规范存在冲突，以用户确认的原型稿为功能与布局优先依据，并同步更新 `DESIGN.md` 或在实现计划中记录偏差。`DESIGN.md` 纳入版本控制，作为前端开发和后续评审的共同设计基线。
+如用户确认的原型稿与 `DESIGN.md` 存在冲突，以用户确认的原型稿为功能与布局优先依据，并同步更新 `DESIGN.md` 或在实施计划中记录偏差。
 
 ### 技术栈锁定
 
@@ -832,7 +828,7 @@ interface LLMProvider {
 - register/login/logout/me，JWT Cookie 全流程。
 - 成员增删改查 + 画像字段（名称/性别/出生日期/身高/体重/血型/慢病/过敏/用药）。
 - `requireAuth` + `requireMemberAccess` 中间件。
-- 前端开始前执行 `npx getdesign@latest add starbucks` 生成 `DESIGN.md`，UI 实现以其为设计基线（见 8.8）。
+- 前端 UI 严格以项目根目录现有 `DESIGN.md` 为设计基线（见 8.8）。
 - 前端：登录页 + 两栏外壳（可收起左栏 + 档案结构树 + 创建档案弹窗）+ 无档案时右侧 logo/功能亮点。
 - ✅ 验收：能注册登录、建档案、档案间数据互相看不到、左栏收展正常。
 

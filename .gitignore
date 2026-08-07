@@ -4,3 +4,6 @@ dist/
 .wrangler/
 *.local
 .DS_Store
+
+# 前端设计基线，本地保留、不纳入版本控制（见 spec 8.8）
+DESIGN.md
