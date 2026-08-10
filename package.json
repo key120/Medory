@@ -10,7 +10,8 @@
     "dev:web": "pnpm --filter @medory/web dev",
     "test": "pnpm --filter @medory/api test",
     "build:web": "pnpm --filter @medory/web build",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "verify": "pnpm -r typecheck && pnpm --filter @medory/api test"
   },
   "devDependencies": {
     "typescript": "^5.6.0"
