@@ -6,5 +6,5 @@ compatibility_flags = ["nodejs_compat"]
 [[d1_databases]]
 binding = "DB"
 database_name = "medory"
-database_id = "PLACEHOLDER_FILLED_IN_TASK_8"
+database_id = "cbaed2ed-eedd-4e60-b658-3cfe00f5606c"
 migrations_dir = "migrations"
