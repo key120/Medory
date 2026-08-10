@@ -42,8 +42,7 @@ auth.post("/login", async (c) => {
   )
     .bind(email)
     .first<UserPublic & { password_hash: string | null }>();
-  // User missing or has no password: return the same 401 as a wrong password
-  // (do not leak whether the account exists).
+  // 用户不存在或无密码：返回与密码错误相同的 401（不泄露账号是否存在）
   if (!row || !row.password_hash) return c.json({ error: "INVALID_CREDENTIALS" }, 401);
 
   const ok = await verifyPassword(parsed.data.password, row.password_hash);

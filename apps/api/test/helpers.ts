@@ -1,7 +1,7 @@
 import type { Hono } from "hono";
 import { SESSION_COOKIE } from "../src/lib/cookies";
 
-// Extract the session cookie "name=value" segment from the Set-Cookie header.
+// 从 Set-Cookie 响应头提取会话 cookie 的 "name=value" 片段
 export function extractSessionCookie(res: Response): string {
   const setCookie = res.headers.get("set-cookie") ?? "";
   const match = setCookie.match(new RegExp(`${SESSION_COOKIE}=[^;]+`));
@@ -9,7 +9,7 @@ export function extractSessionCookie(res: Response): string {
   return match[0];
 }
 
-// Register and log in a user, returning a cookie and userId for subsequent requests.
+// 注册并登录一个用户，返回可用于后续请求的 cookie 与 userId
 export async function registerUser(
   app: Hono<any>,
   env: any,
