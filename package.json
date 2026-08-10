@@ -1,0 +1,18 @@
+{
+  "name": "medory",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev:api": "pnpm --filter @medory/api dev",
+    "dev:web": "pnpm --filter @medory/web dev",
+    "test": "pnpm --filter @medory/api test",
+    "build:web": "pnpm --filter @medory/web build",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}
