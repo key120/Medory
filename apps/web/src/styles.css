@@ -1,0 +1,46 @@
+:root {
+  /* 取自 DESIGN.md：Starbucks 风格核心色 */
+  --starbucks-green: #006241;
+  --canvas-warm: #f2f0eb;
+  --text-black: rgba(0, 0, 0, 0.87);
+  --text-black-soft: rgba(0, 0, 0, 0.58);
+  --card-white: #ffffff;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  letter-spacing: -0.16px; /* DESIGN.md：SoDoSans 语气 */
+  background: var(--canvas-warm);
+  color: var(--text-black);
+}
+
+.health-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 2rem;
+}
+
+.health-card {
+  background: var(--card-white);
+  border-radius: 12px; /* DESIGN.md：卡片圆角 */
+  box-shadow: 0 8px 12px rgba(0, 0, 0, 0.14);
+  padding: 2.5rem 3rem;
+  max-width: 32rem;
+  text-align: center;
+}
+
+.health-brand {
+  color: var(--starbucks-green);
+  font-size: 2rem;
+  font-weight: 700;
+  margin: 0 0 0.5rem;
+}
+
+.health-status { font-size: 1rem; margin: 0.75rem 0; }
+.health-ok { color: var(--starbucks-green); font-weight: 600; }
+.health-fail { color: #c82014; font-weight: 600; } /* DESIGN.md：Red 错误态 */
+.health-meta { color: var(--text-black-soft); font-size: 0.875rem; }
