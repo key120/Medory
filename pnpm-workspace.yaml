@@ -2,8 +2,10 @@ packages:
   - "apps/*"
   - "packages/*"
 
-# 允许这些依赖运行安装期构建脚本（pnpm 11 默认阻止）：
-# workerd 是 Cloudflare Workers 本地运行时，esbuild 是打包器，均为 wrangler/vitest 必需。
-onlyBuiltDependencies:
-  - esbuild
-  - workerd
+# 允许这些依赖运行安装期构建脚本（pnpm 11 默认阻止，缺失会使
+# `pnpm install --frozen-lockfile` 报 ERR_PNPM_IGNORED_BUILDS 并失败）：
+# - workerd：Cloudflare Workers 本地运行时（wrangler dev / vitest-pool-workers 必需）
+# - esbuild：打包器（vite / wrangler 必需）
+allowBuilds:
+  esbuild: true
+  workerd: true
