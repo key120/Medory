@@ -1,0 +1,10 @@
+name = "medory-api"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "medory"
+database_id = "PLACEHOLDER_FILLED_IN_TASK_8"
+migrations_dir = "migrations"
