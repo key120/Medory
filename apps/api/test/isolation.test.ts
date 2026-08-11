@@ -21,6 +21,8 @@ async function createMemberFor(cookie: string, name: string): Promise<string> {
     },
     env
   );
+  // 断言创建成功：否则 body.id 为 undefined，红线用例会因错误的原因变绿
+  expect(res.status).toBe(201);
   const body = await res.json<{ id: string }>();
   return body.id;
 }
@@ -33,6 +35,8 @@ describe("成员隔离红线", () => {
 
     const res = await app.request(`/api/members/${aMember}`, { headers: { cookie: b.cookie } }, env);
     expect(res.status).toBe(404);
+    // 错误体也不得泄露存在性（不带 message/id 等细节）
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
   });
 
   it("红线1b：用户 B 无法 PATCH/DELETE 用户 A 的档案（均 404）", async () => {
@@ -50,6 +54,7 @@ describe("成员隔离红线", () => {
       env
     );
     expect(patch.status).toBe(404);
+    expect(await patch.json()).toEqual({ error: "NOT_FOUND" });
 
     const del = await app.request(
       `/api/members/${aMember}`,
@@ -57,6 +62,7 @@ describe("成员隔离红线", () => {
       env
     );
     expect(del.status).toBe(404);
+    expect(await del.json()).toEqual({ error: "NOT_FOUND" });
 
     // A 的档案未被改动
     const check = await app.request(`/api/members/${aMember}`, { headers: { cookie: a.cookie } }, env);
@@ -81,8 +87,8 @@ describe("成员隔离红线", () => {
     const b = await registerUser(app, env, "bob4@example.com");
     const aMember = await createMemberFor(a.cookie, "A隐私档案");
 
-    // B 用自己的 URL 路径，但 body/query 里塞 A 的 memberId，企图越权
-    const res = await app.request(
+    // 其一：URL 的 :memberId 是 A 的，B 无权 → 中间件直接 404
+    const res404 = await app.request(
       `/api/members/${aMember}?memberId=${aMember}`,
       {
         method: "PATCH",
@@ -91,8 +97,26 @@ describe("成员隔离红线", () => {
       },
       env
     );
-    // URL 的 :memberId 是 A 的，B 无权 → 404；证明访问判定只看 URL+中间件，与 body/query 无关
-    expect(res.status).toBe(404);
+    expect(res404.status).toBe(404);
+
+    // 其二（真正的判别性断言）：B 用**自己**的 URL，中间件放行，
+    // 但 body/query 里塞 A 的 id 企图把修改落到 A 头上。
+    // 若 handler 误信 body/query 的 memberId，A 的档案就会被改 —— 这正是本红线要挡住的。
+    const bMember = await createMemberFor(b.cookie, "B自己的档案");
+    const res200 = await app.request(
+      `/api/members/${bMember}?memberId=${aMember}`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: b.cookie },
+        body: JSON.stringify({ memberId: aMember, name: "B改自己的" }),
+      },
+      env
+    );
+    expect(res200.status).toBe(200);
+
+    // 伪造的 memberId 未生效：A 的档案分毫未动
+    const aCheck = await app.request(`/api/members/${aMember}`, { headers: { cookie: a.cookie } }, env);
+    expect((await aCheck.json<{ name: string }>()).name).toBe("A隐私档案");
   });
 
   it("红线4：所有成员端点未登录一律 401", async () => {
@@ -106,6 +130,7 @@ describe("成员隔离红线", () => {
     for (const [method, path] of paths) {
       const res = await app.request(path, { method }, env);
       expect(res.status, `${method} ${path}`).toBe(401);
+      expect(await res.json(), `${method} ${path}`).toEqual({ error: "UNAUTHORIZED" });
     }
   });
 });
