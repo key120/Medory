@@ -1,10 +1,36 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "./App";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createBrowserRouter, RouterProvider, Navigate } from "react-router-dom";
 import "./styles.css";
+import { RequireAuthRoute } from "./routes/RequireAuthRoute";
+import { AppShell } from "./routes/AppShell";
+import { MemberView } from "./routes/MemberView";
+import { LoginPage } from "./features/auth/LoginPage";
+import { RegisterPage } from "./features/auth/RegisterPage";
+
+const queryClient = new QueryClient();
+
+const router = createBrowserRouter([
+  { path: "/login", element: <LoginPage /> },
+  { path: "/register", element: <RegisterPage /> },
+  {
+    element: <RequireAuthRoute />,
+    children: [
+      {
+        path: "/",
+        element: <AppShell />,
+        children: [{ path: "members/:memberId", element: <MemberView /> }],
+      },
+    ],
+  },
+  { path: "*", element: <Navigate to="/" replace /> },
+]);
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
   </React.StrictMode>
 );
