@@ -84,6 +84,54 @@ describe("成员 CRUD", () => {
     expect(body.blood_type).toBe("O");
   });
 
+  it("PATCH 可清空已有可选画像字段", async () => {
+    const { cookie } = await registerUser(app, env, "m4-clear@example.com");
+    const created = await createMember(cookie, {
+      name: "待清空",
+      gender: "female",
+      birth_date: "1965-04-03",
+      height_cm: 162,
+      weight_kg: 55.5,
+      blood_type: "O",
+      chronic_conditions: ["高血压"],
+      allergies: ["青霉素"],
+      long_term_meds: ["二甲双胍"],
+    });
+    const { id } = await created.json<any>();
+
+    const res = await app.request(
+      `/api/members/${id}`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({
+          gender: null,
+          birth_date: null,
+          height_cm: null,
+          weight_kg: null,
+          blood_type: null,
+          chronic_conditions: [],
+          allergies: [],
+          long_term_meds: [],
+        }),
+      },
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json<any>();
+    expect(body).toMatchObject({
+      gender: null,
+      birth_date: null,
+      height_cm: null,
+      weight_kg: null,
+      blood_type: null,
+      chronic_conditions: [],
+      allergies: [],
+      long_term_meds: [],
+    });
+  });
+
   it("DELETE 删除档案后详情 404", async () => {
     const { cookie } = await registerUser(app, env, "m5@example.com");
     const created = await createMember(cookie, { name: "待删" });

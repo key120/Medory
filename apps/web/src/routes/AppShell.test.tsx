@@ -1,0 +1,225 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { MemberSummary } from "@medory/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  MemoryRouter,
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+} from "react-router-dom";
+import { useMe, useLogout } from "@/features/auth/useAuth";
+import { useMembers } from "@/features/members/useMembers";
+import { AppShell } from "./AppShell";
+
+vi.mock("@/features/auth/useAuth", () => ({
+  useMe: vi.fn(),
+  useLogout: vi.fn(),
+}));
+
+vi.mock("@/features/members/useMembers", () => ({
+  useMembers: vi.fn(),
+}));
+
+vi.mock("@/features/members/MemberTree", () => ({
+  MemberTree: ({
+    members,
+    activeMemberId,
+    onEdit,
+    onDelete,
+  }: {
+    members: MemberSummary[];
+    activeMemberId?: string;
+    onEdit: (member: MemberSummary) => void;
+    onDelete: (member: MemberSummary) => void;
+  }) => (
+    <nav aria-label="展开档案列表">
+      <span>active:{activeMemberId ?? "none"}</span>
+      {members.map((member) => (
+        <div key={member.id}>
+          <span>{member.name}</span>
+          <button type="button" onClick={() => onEdit(member)}>
+            编辑{member.name}
+          </button>
+          <button type="button" onClick={() => onDelete(member)}>
+            删除{member.name}
+          </button>
+        </div>
+      ))}
+    </nav>
+  ),
+}));
+
+vi.mock("@/features/members/MemberFormDialog", () => ({
+  MemberFormDialog: (
+    props:
+      | { mode: "create"; open: boolean; onOpenChange: (open: boolean) => void }
+      | {
+          mode: "edit";
+          member: MemberSummary;
+          open: boolean;
+          onOpenChange: (open: boolean) => void;
+        },
+  ) =>
+    props.open ? (
+      <section role="dialog" aria-label={props.mode === "create" ? "创建档案表单" : "编辑档案表单"}>
+        <h2>{props.mode === "create" ? "新建健康档案" : "编辑健康档案"}</h2>
+        {props.mode === "edit" && <p>正在编辑：{props.member.name}</p>}
+      </section>
+    ) : null,
+}));
+
+vi.mock("@/features/members/DeleteMemberDialog", () => ({
+  DeleteMemberDialog: ({
+    member,
+    open,
+    onDeleted,
+  }: {
+    member: MemberSummary | null;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    onDeleted: (memberId: string) => void;
+  }) =>
+    open && member ? (
+      <section role="dialog" aria-label="删除健康档案">
+        <p>正在删除：{member.name}</p>
+        <button type="button" onClick={() => onDeleted(member.id)}>
+          完成删除
+        </button>
+      </section>
+    ) : null,
+}));
+
+const memberA: MemberSummary = {
+  id: "member-a",
+  name: "妈妈",
+  gender: "female",
+  birth_date: "1965-04-03",
+  height_cm: 162,
+  weight_kg: 55.5,
+  blood_type: "O",
+  chronic_conditions: ["高血压"],
+  allergies: ["青霉素"],
+  long_term_meds: ["二甲双胍"],
+  notes: null,
+  document_count: 3,
+  conversation_count: 2,
+  created_at: 1,
+  updated_at: 1,
+};
+
+const memberB: MemberSummary = {
+  ...memberA,
+  id: "member-b",
+  name: "爸爸",
+  gender: "male",
+};
+
+function LocationProbe() {
+  const location = useLocation();
+  return <output aria-label="当前路径">{location.pathname}</output>;
+}
+
+function LayoutProbe() {
+  return (
+    <>
+      <Outlet />
+      <LocationProbe />
+    </>
+  );
+}
+
+function renderShell(path = "/") {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route element={<LayoutProbe />}>
+          <Route path="/" element={<AppShell />}>
+            <Route path="members/:memberId" element={<p>成员内容</p>} />
+          </Route>
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function setMembers(members: MemberSummary[]) {
+  vi.mocked(useMembers).mockReturnValue({ data: members, isLoading: false } as never);
+}
+
+function pathText() {
+  return screen.getByRole("status", { name: "当前路径" }).textContent;
+}
+
+describe("AppShell member management", () => {
+  afterEach(() => cleanup());
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(useMe).mockReturnValue({ data: { user: { email: "owner@example.com" } } } as never);
+    vi.mocked(useLogout).mockReturnValue({ mutate: vi.fn() } as never);
+    setMembers([memberA, memberB]);
+  });
+
+  it("passes the active member and opens edit mode for the selected member", async () => {
+    const user = userEvent.setup();
+    renderShell("/members/member-a");
+
+    expect(screen.getByText("active:member-a")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "编辑妈妈" }));
+
+    expect(screen.getByRole("heading", { name: "编辑健康档案" })).toBeTruthy();
+    expect(screen.getByText("正在编辑：妈妈")).toBeTruthy();
+  });
+
+  it("shows expand, create, and member-menu icon buttons when collapsed", async () => {
+    const user = userEvent.setup();
+    renderShell("/members/member-a");
+
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+
+    expect(screen.getByRole("button", { name: "展开侧栏" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "新建档案" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开档案菜单" })).toBeTruthy();
+  });
+
+  it("opens create mode from the collapsed icon button", async () => {
+    const user = userEvent.setup();
+    renderShell("/members/member-a");
+
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+    await user.click(screen.getByRole("button", { name: "新建档案" }));
+
+    expect(screen.getByRole("heading", { name: "新建健康档案" })).toBeTruthy();
+  });
+
+  it("navigates to the root after deleting the current member", async () => {
+    const user = userEvent.setup();
+    renderShell("/members/member-a");
+
+    await user.click(screen.getByRole("button", { name: "删除妈妈" }));
+    expect(screen.getByText("正在删除：妈妈")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "完成删除" }));
+
+    await waitFor(() => expect(pathText()).toBe("/"));
+  });
+
+  it("keeps the current URL after deleting another member", async () => {
+    const user = userEvent.setup();
+    renderShell("/members/member-a");
+
+    await user.click(screen.getByRole("button", { name: "删除爸爸" }));
+    expect(screen.getByText("正在删除：爸爸")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "完成删除" }));
+
+    expect(pathText()).toBe("/members/member-a");
+  });
+
+  it("shows the existing empty state for an empty member list at the root", () => {
+    setMembers([]);
+    renderShell("/");
+
+    expect(screen.getByRole("button", { name: "创建第一个档案" })).toBeTruthy();
+  });
+});

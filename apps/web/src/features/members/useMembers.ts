@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import type { MemberSummary, MemberDetail, CreateMemberInput, UpdateMemberInput } from "@medory/shared";
 import { api } from "@/lib/api";
 
@@ -17,22 +18,30 @@ export function useCreateMember() {
   });
 }
 
-export function useUpdateMember(memberId: string) {
+export function useUpdateMember() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: UpdateMemberInput) => api.patch<MemberDetail>(`/api/members/${memberId}`, input),
-    onSuccess: () => {
+    mutationFn: ({ memberId, input }: { memberId: string; input: UpdateMemberInput }) =>
+      api.patch<MemberDetail>(`/api/members/${memberId}`, input),
+    onSuccess: (_data, { memberId }) => {
       qc.invalidateQueries({ queryKey: ["members"] });
       qc.invalidateQueries({ queryKey: ["member", memberId] });
     },
   });
 }
 
+export function removeDeletedMemberQuery(qc: QueryClient, memberId: string) {
+  qc.removeQueries({ queryKey: ["member", memberId], exact: true });
+}
+
 export function useDeleteMember() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (memberId: string) => api.del(`/api/members/${memberId}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["members"] }),
+    onSuccess: (_data, memberId) => {
+      removeDeletedMemberQuery(qc, memberId);
+      qc.invalidateQueries({ queryKey: ["members"] });
+    },
   });
 }
 

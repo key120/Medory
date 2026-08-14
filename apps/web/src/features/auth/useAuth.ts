@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { MeResponse, LoginInput, RegisterInput } from "@medory/shared";
 import { api, ApiError } from "@/lib/api";
 
@@ -35,10 +35,16 @@ export function useRegister() {
   });
 }
 
+export function clearAuthenticatedQueries(qc: QueryClient) {
+  qc.removeQueries({ queryKey: ["members"] });
+  qc.removeQueries({ queryKey: ["member"] });
+  qc.setQueryData(["me"], null);
+}
+
 export function useLogout() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => api.post("/api/auth/logout"),
-    onSuccess: () => qc.setQueryData(["me"], null),
+    onSuccess: () => clearAuthenticatedQueries(qc),
   });
 }

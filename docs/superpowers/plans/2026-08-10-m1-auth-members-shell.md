@@ -1,6 +1,8 @@
 # Medory M1 · 认证 + 成员 CRUD + 应用外壳 — 实施计划
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **默认执行方式（硬规则）**：如无特别说明，本项目所有开发任务一律默认采用 `superpowers:subagent-driven-development` 技能逐任务推进——每个 Task 派发一个全新 implementer 子代理实现，随后做 task review（规格合规 + 代码质量），全部完成后再做一次整分支终审。只有用户明确指定其他方式时才偏离。
 
 **Goal:** 打通认证全流程（注册/登录/登出/me）与成员档案 CRUD，用 `requireAuth` + `requireMemberAccess` 两道隔离防线保证档案间数据互不可见，前端落地登录页 + 可收起两栏应用外壳 + 创建档案弹窗，并以 Workers Static Assets 完成同域部署。
 

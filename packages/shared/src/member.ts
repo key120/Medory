@@ -18,7 +18,18 @@ export const createMemberSchema = z.object({
   notes: z.string().optional(),
 });
 
-export const updateMemberSchema = createMemberSchema.partial();
+export const updateMemberSchema = createMemberSchema.partial().extend({
+  gender: z.enum(["male", "female", "other"]).nullable().optional(),
+  birth_date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "格式 YYYY-MM-DD")
+    .nullable()
+    .optional(),
+  height_cm: z.number().positive().nullable().optional(),
+  weight_kg: z.number().positive().nullable().optional(),
+  blood_type: z.enum(["A", "B", "AB", "O"]).nullable().optional(),
+  notes: z.string().nullable().optional(),
+});
 
 export type CreateMemberInput = z.infer<typeof createMemberSchema>;
 export type UpdateMemberInput = z.infer<typeof updateMemberSchema>;
