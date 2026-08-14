@@ -102,7 +102,7 @@ CI（`.github/workflows/ci.yml`）执行 frozen install、全 workspace typechec
 ## 工作流约束
 
 - 当前里程碑按 `.superpowers/sdd/.../progress.md` 的 SDD 账本逐任务推进。计划要求默认使用 `superpowers:subagent-driven-development`：每个 Task 使用新的 implementer，随后做规格与代码质量评审，里程碑结束再做整分支终审。
-- 本功能是用户明确授权的 worktree 例外：所有工作只能在现有 `/Users/applewill/AI_Project/Medory/.claude/worktrees/m1-member-management` 完成，必须使用该 worktree；禁止创建或切换到任何其他 worktree，也禁止访问或修改主工作区。此例外仅适用于本功能，后续工作仍需以用户最新明确指示为准。
+- 所有工作必须在主工作区 `/Users/applewill/AI_Project/Medory` 完成。禁止创建、切换或使用 `git worktree` 及子代理的 worktree isolation；只有用户后续明确授权时才可例外。
 - 不要覆盖或清理既有未提交改动；开始前查看 `git status` 并确认变更归属。
 - 提交消息末尾必须带：`Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`。
 - CI 的 `push.branches` 必须与仓库实际默认分支同步；改默认分支名时一并修改 workflow，不能只凭文档假设分支名称。
