@@ -8,7 +8,7 @@
   "scripts": {
     "dev:api": "pnpm --filter @medory/api dev",
     "dev:web": "pnpm --filter @medory/web dev",
-    "test": "pnpm --filter @medory/api test && pnpm --filter @medory/web test",
+    "test": "pnpm --filter @medory/shared test && pnpm --filter @medory/api test && pnpm --filter @medory/web test",
     "build:web": "pnpm --filter @medory/web build",
     "typecheck": "pnpm -r typecheck",
     "verify": "pnpm -r typecheck && pnpm test"
