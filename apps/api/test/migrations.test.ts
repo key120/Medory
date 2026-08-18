@@ -1,0 +1,124 @@
+import { env, applyD1Migrations } from "cloudflare:test";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+beforeEach(async () => {
+  // 先删子表再删父表，遵守外键顺序
+  await env.DB.exec(
+    "DELETE FROM document_facts;\nDELETE FROM chunks;\nDELETE FROM documents;\nDELETE FROM members;\nDELETE FROM users;"
+  );
+});
+
+async function seedUserAndMember(): Promise<{ userId: string; memberId: string }> {
+  const userId = "u-1";
+  const memberId = "m-1";
+  const now = Date.now();
+  await env.DB.prepare(
+    "INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)"
+  )
+    .bind(userId, "seed@example.com", "x", now)
+    .run();
+  await env.DB.prepare(
+    "INSERT INTO members (id, user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
+  )
+    .bind(memberId, userId, "妈妈-李楠", now, now)
+    .run();
+  return { userId, memberId };
+}
+
+async function insertDoc(
+  id: string,
+  memberId: string,
+  userId: string,
+  sha256: string
+): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO documents
+       (id, member_id, user_id, r2_key, file_name, mime_type, size_bytes, sha256,
+        parse_status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+  )
+    .bind(
+      id,
+      memberId,
+      userId,
+      `users/${userId}/members/${memberId}/${id}.jpg`,
+      "化验单.jpg",
+      "image/jpeg",
+      1024,
+      sha256,
+      Date.now()
+    )
+    .run();
+}
+
+describe("迁移 0003", () => {
+  it("documents 默认 parse_attempts 为 0", async () => {
+    const { userId, memberId } = await seedUserAndMember();
+    await insertDoc("d-1", memberId, userId, "a".repeat(64));
+    const row = await env.DB.prepare(
+      "SELECT parse_attempts, parse_status FROM documents WHERE id = ?"
+    )
+      .bind("d-1")
+      .first<{ parse_attempts: number; parse_status: string }>();
+    expect(row?.parse_attempts).toBe(0);
+    expect(row?.parse_status).toBe("pending");
+  });
+
+  it("同成员内 sha256 重复被唯一索引拒绝", async () => {
+    const { userId, memberId } = await seedUserAndMember();
+    const sha = "b".repeat(64);
+    await insertDoc("d-1", memberId, userId, sha);
+    await expect(insertDoc("d-2", memberId, userId, sha)).rejects.toThrow();
+  });
+
+  it("不同成员可以有相同 sha256（去重只在成员内）", async () => {
+    const { userId, memberId } = await seedUserAndMember();
+    const now = Date.now();
+    await env.DB.prepare(
+      "INSERT INTO members (id, user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
+    )
+      .bind("m-2", userId, "爸爸", now, now)
+      .run();
+    const sha = "c".repeat(64);
+    await insertDoc("d-1", memberId, userId, sha);
+    await insertDoc("d-2", "m-2", userId, sha);
+    const { results } = await env.DB.prepare("SELECT id FROM documents ORDER BY id").all();
+    expect(results).toHaveLength(2);
+  });
+
+  it("删除成员级联清除 documents / chunks / document_facts（规格 9.5 红线 5 的 D1 部分）", async () => {
+    const { userId, memberId } = await seedUserAndMember();
+    await insertDoc("d-1", memberId, userId, "d".repeat(64));
+    await env.DB.prepare(
+      `INSERT INTO chunks (id, document_id, member_id, seq, text, char_start, char_end)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind("c-1", "d-1", memberId, 0, "空腹血糖 8.9", 0, 12)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO document_facts
+         (id, document_id, member_id, category, name, fact_date, source_quote)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind("f-1", "d-1", memberId, "lab", "空腹血糖", "2026-03-14", "空腹血糖 8.9 mmol/L")
+      .run();
+
+    await env.DB.prepare("DELETE FROM members WHERE id = ?").bind(memberId).run();
+
+    for (const table of ["documents", "chunks", "document_facts"]) {
+      const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>();
+      expect(row?.n, `${table} 应被级联清空`).toBe(0);
+    }
+  });
+
+  it("趋势索引存在（document_facts 按 member_id + name_norm + fact_date）", async () => {
+    const row = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_facts_trend'"
+    ).first<{ name: string }>();
+    expect(row?.name).toBe("idx_facts_trend");
+  });
+});
