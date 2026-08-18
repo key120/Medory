@@ -17,3 +17,47 @@ directory = "../web/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
+
+# ============ M2 新增绑定 ============
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "medory-files"
+
+# 注意：wrangler 的 [[vectorize]] 只接受 binding / index_name（+ remote）。
+# 规格 9.1 把 dimensions / metric 写进了 toml，那是笔误——这两个是
+# **创建索引时**的属性，用 CLI 指定（见 Step 6）。
+# remote = true：Vectorize 没有本地模拟，本地 dev 必须连远程索引。
+[[vectorize]]
+binding = "VECTORIZE"
+index_name = "medory-chunks"
+remote = true
+
+[[queues.producers]]
+binding = "PARSE_QUEUE"
+queue = "medory-parse"
+
+[[queues.consumers]]
+queue = "medory-parse"
+max_batch_size = 1          # 单文档单消息，便于精确重试
+max_batch_timeout = 5       # 秒；batch_size=1 时基本不等待
+max_retries = 3             # 规格 4.5
+max_concurrency = 3         # 限制并发防外部模型 rate limit（本地会被忽略）
+dead_letter_queue = "medory-parse-dlq"
+
+# Workers AI：embedding 的免外部 key 兜底（@cf/baai/bge-m3，1024 维）
+# AI 永远远程执行，remote = false 会直接报错。
+[ai]
+binding = "AI"
+remote = true
+
+[vars]
+# {account} 换成真实 Cloudflare Account ID
+CHAT_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/{account}/medory/compat"
+VISION_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/{account}/medory/compat"
+EMBED_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/{account}/medory/compat"
+CHAT_MODEL = "PLACEHOLDER_CHAT_MODEL"
+VISION_MODEL = "PLACEHOLDER_VISION_MODEL"
+EMBED_MODEL = "@cf/baai/bge-m3"
+R2_ACCOUNT_ID = "PLACEHOLDER_ACCOUNT_ID"
+R2_BUCKET_NAME = "medory-files"
