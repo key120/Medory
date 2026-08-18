@@ -56,6 +56,8 @@ remote = true
 CHAT_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/{account}/medory/compat"
 VISION_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/{account}/medory/compat"
 EMBED_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/{account}/medory/compat"
+# AI Gateway 路由 id（与上面三个 base URL 里的 /medory/ 段一致；embed 调用读 env.AI_GATEWAY_ID）
+AI_GATEWAY_ID = "medory"
 CHAT_MODEL = "PLACEHOLDER_CHAT_MODEL"
 VISION_MODEL = "PLACEHOLDER_VISION_MODEL"
 EMBED_MODEL = "@cf/baai/bge-m3"
