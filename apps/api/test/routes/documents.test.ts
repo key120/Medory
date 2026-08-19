@@ -1,0 +1,629 @@
+import { env, applyD1Migrations } from "cloudflare:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import app from "../../src/index";
+import { computeSha256Hex } from "../../src/services/storage";
+import { createMemberFor, registerUser, seedPendingDocument } from "../helpers";
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+beforeEach(async () => {
+  // 先删 documents（级联清 chunks/facts），再删 members、users，遵守外键顺序。
+  await env.DB.exec("DELETE FROM documents;\nDELETE FROM members;\nDELETE FROM users;");
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+// ---- 本文件内的小工具（app/env 在此作用域内可用）----
+
+function docsBase(memberId: string): string {
+  return `/api/members/${memberId}/documents`;
+}
+
+async function presign(
+  cookie: string,
+  memberId: string,
+  body: Record<string, unknown>,
+  query = ""
+): Promise<Response> {
+  return app.request(
+    `${docsBase(memberId)}/presign${query}`,
+    {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    env
+  );
+}
+
+async function rowById(id: string) {
+  return env.DB.prepare(
+    `SELECT id, member_id, user_id, r2_key, size_bytes, sha256, parse_status, parse_error,
+            parse_generation, parse_claimed, deletion_requested
+     FROM documents WHERE id = ?`
+  )
+    .bind(id)
+    .first<{
+      id: string;
+      member_id: string;
+      user_id: string;
+      r2_key: string;
+      size_bytes: number;
+      sha256: string;
+      parse_status: string;
+      parse_error: string | null;
+      parse_generation: number;
+      parse_claimed: number;
+      deletion_requested: number;
+    }>();
+}
+
+async function countBySha(memberId: string, sha256: string): Promise<number> {
+  const r = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM documents WHERE member_id = ? AND sha256 = ?"
+  )
+    .bind(memberId, sha256)
+    .first<{ n: number }>();
+  return r?.n ?? -1;
+}
+
+// presign 一份文档并把与之匹配的对象写入 R2，返回可供 complete 使用的资料。
+async function presignAndPut(
+  cookie: string,
+  memberId: string,
+  content: string,
+  mime = "image/jpeg"
+): Promise<{ documentId: string; r2Key: string; sha256: string; bytes: Uint8Array }> {
+  const bytes = new TextEncoder().encode(content);
+  const sha256 = await computeSha256Hex(bytes.buffer.slice(0) as ArrayBuffer);
+  const res = await presign(cookie, memberId, {
+    file_name: "报告.jpg",
+    mime_type: mime,
+    size_bytes: bytes.byteLength,
+    sha256,
+  });
+  expect(res.status).toBe(201);
+  const { document_id } = await res.json<{ document_id: string }>();
+  const row = await rowById(document_id);
+  await env.BUCKET.put(row!.r2_key, bytes);
+  return { documentId: document_id, r2Key: row!.r2_key, sha256, bytes };
+}
+
+// ============ Step 1：资源守卫与可信成员边界 ============
+describe("文档资源守卫与可信成员边界", () => {
+  it("跨成员访问具体文档返回 404，且 body 仅 { error: NOT_FOUND }", async () => {
+    const a = await registerUser(app, env, "doc-a@example.com");
+    const b = await registerUser(app, env, "doc-b@example.com");
+    const aMember = await createMemberFor(app, env, a.cookie, "A");
+    const bMember = await createMemberFor(app, env, b.cookie, "B");
+    const doc = await seedPendingDocument(env, a.userId, aMember, "d-a", "a".repeat(64));
+
+    const response = await app.request(
+      `${docsBase(bMember)}/${doc.id}`,
+      { headers: { cookie: b.cookie } },
+      env
+    );
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "NOT_FOUND" });
+  });
+
+  it("body/query 伪造 member_id 不改变可信成员（只认 URL）", async () => {
+    const user = await registerUser(app, env, "doc-c@example.com");
+    const first = await createMemberFor(app, env, user.cookie, "第一档案");
+    const second = await createMemberFor(app, env, user.cookie, "第二档案");
+
+    const response = await presign(
+      user.cookie,
+      second,
+      {
+        member_id: first,
+        file_name: "报告.jpg",
+        mime_type: "image/jpeg",
+        size_bytes: 4,
+        sha256: "b".repeat(64),
+      },
+      `?member_id=${first}`
+    );
+
+    expect(response.status).toBe(201);
+    const row = await env.DB.prepare("SELECT member_id FROM documents WHERE sha256 = ?")
+      .bind("b".repeat(64))
+      .first<{ member_id: string }>();
+    expect(row?.member_id).toBe(second);
+  });
+});
+
+// ============ Step 7：路由装配 —— 未登录一律 401 ============
+describe("文档端点未登录一律 401（挂载前缀正确）", () => {
+  it("七个端点均返回 401 UNAUTHORIZED", async () => {
+    const cases: [string, string][] = [
+      ["POST", `${docsBase("m1")}/presign`],
+      ["POST", `${docsBase("m1")}/d1/complete`],
+      ["GET", docsBase("m1")],
+      ["GET", `${docsBase("m1")}/d1`],
+      ["GET", `${docsBase("m1")}/d1/file`],
+      ["POST", `${docsBase("m1")}/d1/reparse`],
+      ["DELETE", `${docsBase("m1")}/d1`],
+    ];
+    for (const [method, path] of cases) {
+      const res = await app.request(path, { method }, env);
+      expect(res.status, `${method} ${path}`).toBe(401);
+      expect(await res.json(), `${method} ${path}`).toEqual({ error: "UNAUTHORIZED" });
+    }
+  });
+});
+
+// ============ Step 3：presign ============
+describe("presign", () => {
+  it("首次返回 201 并落一条 pending 行", async () => {
+    const u = await registerUser(app, env, "p1@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const res = await presign(u.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: "c".repeat(64),
+    });
+    expect(res.status).toBe(201);
+    const body = await res.json<{
+      document_id: string;
+      upload_url: string | null;
+      duplicate: boolean;
+      duplicate_parse_status: string | null;
+    }>();
+    expect(typeof body.document_id).toBe("string");
+    expect(typeof body.upload_url).toBe("string");
+    expect(body.duplicate).toBe(false);
+    expect(body.duplicate_parse_status).toBeNull();
+
+    const row = await rowById(body.document_id);
+    expect(row?.parse_status).toBe("pending");
+    expect(row?.member_id).toBe(m);
+    expect(await countBySha(m, "c".repeat(64))).toBe(1);
+  });
+
+  it("非法 body 返回 400", async () => {
+    const u = await registerUser(app, env, "p2@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const res = await presign(u.cookie, m, { file_name: "", mime_type: "image/gif", size_bytes: -1, sha256: "z" });
+    expect(res.status).toBe(400);
+  });
+
+  it("同成员重复 hash（pending）复用同一 id 与 r2_key，不建第二行", async () => {
+    const u = await registerUser(app, env, "p3@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const first = await presign(u.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: "d".repeat(64),
+    });
+    const firstBody = await first.json<{ document_id: string }>();
+    const firstRow = await rowById(firstBody.document_id);
+
+    const second = await presign(u.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: "d".repeat(64),
+    });
+    expect(second.status).toBe(200);
+    const secondBody = await second.json<{ document_id: string; upload_url: string | null }>();
+    expect(secondBody.document_id).toBe(firstBody.document_id);
+    expect(typeof secondBody.upload_url).toBe("string"); // pending 可恢复：仍签名
+    const secondRow = await rowById(secondBody.document_id);
+    expect(secondRow?.r2_key).toBe(firstRow?.r2_key);
+    expect(await countBySha(m, "d".repeat(64))).toBe(1);
+  });
+
+  it("UPLOAD_ 失败行重新签名复用同一 id 与 r2_key 并重置为 pending", async () => {
+    const u = await registerUser(app, env, "p4@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const first = await presign(u.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: "e".repeat(64),
+    });
+    const { document_id } = await first.json<{ document_id: string }>();
+    const before = await rowById(document_id);
+    // 模拟上传校验失败：置 failed + UPLOAD_ 前缀错误
+    await env.DB.prepare(
+      "UPDATE documents SET parse_status='failed', parse_error='UPLOAD_HASH_MISMATCH' WHERE id=?"
+    )
+      .bind(document_id)
+      .run();
+
+    const retry = await presign(u.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: "e".repeat(64),
+    });
+    expect(retry.status).toBe(200);
+    const retryBody = await retry.json<{ document_id: string; upload_url: string | null }>();
+    expect(retryBody.document_id).toBe(document_id);
+    expect(typeof retryBody.upload_url).toBe("string");
+    const after = await rowById(document_id);
+    expect(after?.r2_key).toBe(before?.r2_key);
+    expect(after?.parse_status).toBe("pending");
+    expect(after?.parse_error).toBeNull();
+    expect(await countBySha(m, "e".repeat(64))).toBe(1);
+  });
+
+  it("非可恢复的重复（done）返回 duplicate=true 且不签名", async () => {
+    const u = await registerUser(app, env, "p5@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const first = await presign(u.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: "f".repeat(64),
+    });
+    const { document_id } = await first.json<{ document_id: string }>();
+    await env.DB.prepare("UPDATE documents SET parse_status='done' WHERE id=?").bind(document_id).run();
+
+    const dup = await presign(u.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: "f".repeat(64),
+    });
+    expect(dup.status).toBe(200);
+    const body = await dup.json<{
+      document_id: string;
+      upload_url: string | null;
+      duplicate: boolean;
+      duplicate_parse_status: string | null;
+    }>();
+    expect(body.document_id).toBe(document_id);
+    expect(body.duplicate).toBe(true);
+    expect(body.upload_url).toBeNull();
+    expect(body.duplicate_parse_status).toBe("done");
+    expect(await countBySha(m, "f".repeat(64))).toBe(1);
+  });
+
+  it("并发相同 hash 的 presign：最多一条 201，D1 最终只有一行，绝不 500", async () => {
+    const u = await registerUser(app, env, "p6@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const payload = {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: "1".repeat(64),
+    };
+    const [r1, r2] = await Promise.all([presign(u.cookie, m, payload), presign(u.cookie, m, payload)]);
+    const statuses = [r1.status, r2.status];
+    expect(statuses.filter((s) => s === 500)).toHaveLength(0);
+    expect(statuses.filter((s) => s === 201).length).toBeLessThanOrEqual(1);
+    for (const s of statuses) expect([200, 201, 409]).toContain(s);
+    expect(await countBySha(m, "1".repeat(64))).toBe(1);
+  });
+});
+
+// ============ Step 4：complete ============
+describe("complete", () => {
+  it("校验通过 → 202 processing、generation++、恰好一条队列消息", async () => {
+    const u = await registerUser(app, env, "c1@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const { documentId } = await presignAndPut(u.cookie, m, "hello-doc");
+
+    const sendSpy = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(
+      `${docsBase(m)}/${documentId}/complete`,
+      { method: "POST", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ document_id: documentId, parse_status: "processing" });
+
+    const row = await rowById(documentId);
+    expect(row?.parse_status).toBe("processing");
+    expect(row?.parse_generation).toBe(1);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy.mock.calls[0][0]).toMatchObject({
+      document_id: documentId,
+      member_id: m,
+      user_id: u.userId,
+      parse_generation: 1,
+    });
+  });
+
+  it("size 不符 → 409 UPLOAD_INVALID、行 failed(UPLOAD_SIZE_MISMATCH)、不入队", async () => {
+    const u = await registerUser(app, env, "c2@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const bytes = new TextEncoder().encode("data"); // size 4
+    const sha256 = await computeSha256Hex(bytes.buffer.slice(0) as ArrayBuffer);
+    const pres = await presign(u.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256,
+    });
+    const { document_id } = await pres.json<{ document_id: string }>();
+    const row = await rowById(document_id);
+    // 写入一个尺寸不同的对象
+    await env.BUCKET.put(row!.r2_key, new TextEncoder().encode("datadata"));
+
+    const sendSpy = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(
+      `${docsBase(m)}/${document_id}/complete`,
+      { method: "POST", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "UPLOAD_INVALID" });
+    const after = await rowById(document_id);
+    expect(after?.parse_status).toBe("failed");
+    expect(after?.parse_error).toBe("UPLOAD_SIZE_MISMATCH");
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  it("hash 不符（size 相同）→ 409、行 failed(UPLOAD_HASH_MISMATCH)、不入队", async () => {
+    const u = await registerUser(app, env, "c3@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const bytes = new TextEncoder().encode("data"); // size 4
+    const sha256 = await computeSha256Hex(bytes.buffer.slice(0) as ArrayBuffer);
+    const pres = await presign(u.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256,
+    });
+    const { document_id } = await pres.json<{ document_id: string }>();
+    const row = await rowById(document_id);
+    // 相同尺寸(4)、不同内容 → 通过 size 校验，卡在 hash
+    await env.BUCKET.put(row!.r2_key, new TextEncoder().encode("abcd"));
+
+    const sendSpy = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(
+      `${docsBase(m)}/${document_id}/complete`,
+      { method: "POST", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "UPLOAD_INVALID" });
+    const after = await rowById(document_id);
+    expect(after?.parse_status).toBe("failed");
+    expect(after?.parse_error).toBe("UPLOAD_HASH_MISMATCH");
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  it("并发/重复 complete：只有一个 202，仅一条队列消息，generation 仅 +1", async () => {
+    const u = await registerUser(app, env, "c4@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const { documentId } = await presignAndPut(u.cookie, m, "concurrent-doc");
+
+    const sendSpy = vi.spyOn(env.PARSE_QUEUE, "send");
+    const [r1, r2] = await Promise.all([
+      app.request(`${docsBase(m)}/${documentId}/complete`, { method: "POST", headers: { cookie: u.cookie } }, env),
+      app.request(`${docsBase(m)}/${documentId}/complete`, { method: "POST", headers: { cookie: u.cookie } }, env),
+    ]);
+    const statuses = [r1.status, r2.status].sort();
+    expect(statuses).toEqual([200, 202]);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    const row = await rowById(documentId);
+    expect(row?.parse_status).toBe("processing");
+    expect(row?.parse_generation).toBe(1);
+  });
+
+  it("已 done 的 complete 幂等返回 200 当前状态，不入队", async () => {
+    const u = await registerUser(app, env, "c5@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const { documentId } = await presignAndPut(u.cookie, m, "done-doc");
+    await env.DB.prepare("UPDATE documents SET parse_status='done' WHERE id=?").bind(documentId).run();
+
+    const sendSpy = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(
+      `${docsBase(m)}/${documentId}/complete`,
+      { method: "POST", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ document_id: documentId, parse_status: "done" });
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ============ Step 5：列表、详情、file ============
+describe("列表 / 详情 / file", () => {
+  it("列表只读当前成员的文档（不跨成员、不跨用户）", async () => {
+    const a = await registerUser(app, env, "l1@example.com");
+    const c = await registerUser(app, env, "l2@example.com");
+    const aMember = await createMemberFor(app, env, a.cookie, "A档案");
+    const aOther = await createMemberFor(app, env, a.cookie, "A另一档案");
+    const cMember = await createMemberFor(app, env, c.cookie, "C档案");
+    await seedPendingDocument(env, a.userId, aMember, "la-1", "a1".padEnd(64, "0"));
+    await seedPendingDocument(env, a.userId, aMember, "la-2", "a2".padEnd(64, "0"));
+    await seedPendingDocument(env, a.userId, aOther, "lo-1", "ao".padEnd(64, "0"));
+    await seedPendingDocument(env, c.userId, cMember, "lc-1", "c1".padEnd(64, "0"));
+
+    const res = await app.request(docsBase(aMember), { headers: { cookie: a.cookie } }, env);
+    expect(res.status).toBe(200);
+    const list = await res.json<{ id: string; member_id: string }[]>();
+    expect(list).toHaveLength(2);
+    for (const d of list) expect(d.member_id).toBe(aMember);
+    expect(list.map((d) => d.id).sort()).toEqual(["la-1", "la-2"]);
+
+    // 跨用户访问 A 的成员 → requireMemberAccess 404
+    const cross = await app.request(docsBase(aMember), { headers: { cookie: c.cookie } }, env);
+    expect(cross.status).toBe(404);
+  });
+
+  it("详情返回解析后的 payload 与 facts", async () => {
+    const u = await registerUser(app, env, "l3@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "det-1", "de".padEnd(64, "0"));
+    await env.DB.prepare(
+      "UPDATE documents SET parse_status='done', doc_type='lab_report', content_md='# 全文', summary='摘要', payload=? WHERE id=?"
+    )
+      .bind(JSON.stringify({ items: [{ name: "空腹血糖", value: 6.1 }] }), doc.id)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO document_facts
+        (id, document_id, member_id, category, name, name_norm, value_num, value_text, unit,
+         ref_low, ref_high, abnormal_flag, fact_date, source_quote)
+       VALUES (?, ?, ?, 'lab', '空腹血糖', 'glucose_fasting', 6.1, NULL, 'mmol/L', 3.9, 6.1, 'normal', '2026-01-01', '空腹血糖 6.1')`
+    )
+      .bind("fact-1", doc.id, m)
+      .run();
+
+    const res = await app.request(`${docsBase(m)}/${doc.id}`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(200);
+    const body = await res.json<{
+      doc_type: string;
+      content_md: string;
+      payload: { items: { name: string }[] };
+      facts: { name: string }[];
+    }>();
+    expect(body.doc_type).toBe("lab_report");
+    expect(body.content_md).toBe("# 全文");
+    expect(body.payload.items[0].name).toBe("空腹血糖");
+    expect(body.facts).toHaveLength(1);
+    expect(body.facts[0].name).toBe("空腹血糖");
+  });
+
+  it("file 端点 302 到当前成员的签名 URL", async () => {
+    const u = await registerUser(app, env, "l4@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "file-1", "fi".padEnd(64, "0"));
+    const res = await app.request(`${docsBase(m)}/${doc.id}/file`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(302);
+    const loc = res.headers.get("location") ?? "";
+    expect(loc).toContain(`/members/${m}/`);
+    expect(loc).toContain("X-Amz-Signature=");
+  });
+});
+
+// ============ Step 5：reparse ============
+describe("reparse", () => {
+  it("failed 文档 reparse → 202 processing、generation++、入队一次", async () => {
+    const u = await registerUser(app, env, "r1@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "rp-1", "rp".padEnd(64, "0"));
+    await env.DB.prepare("UPDATE documents SET parse_status='failed', parse_error='PARSE_BOOM' WHERE id=?")
+      .bind(doc.id)
+      .run();
+
+    const sendSpy = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(
+      `${docsBase(m)}/${doc.id}/reparse`,
+      { method: "POST", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ document_id: doc.id, parse_status: "processing" });
+    const row = await rowById(doc.id);
+    expect(row?.parse_status).toBe("processing");
+    expect(row?.parse_generation).toBe(1);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("pending 文档 reparse → 409 REPARSE_NOT_ALLOWED，不入队", async () => {
+    const u = await registerUser(app, env, "r2@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "rp-2", "rq".padEnd(64, "0"));
+
+    const sendSpy = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(
+      `${docsBase(m)}/${doc.id}/reparse`,
+      { method: "POST", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "REPARSE_NOT_ALLOWED" });
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ============ Step 5：delete + finalizeDeletion ============
+describe("delete", () => {
+  it("未 claim 的删除：清 R2 与 D1，返回 200", async () => {
+    const u = await registerUser(app, env, "x1@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "del-1", "x1".padEnd(64, "0"));
+    expect(await env.BUCKET.head(doc.r2Key)).not.toBeNull();
+
+    const res = await app.request(
+      `${docsBase(m)}/${doc.id}`,
+      { method: "DELETE", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(await rowById(doc.id)).toBeNull();
+    expect(await env.BUCKET.head(doc.r2Key)).toBeNull();
+  });
+
+  it("已 claim 的删除：仅标记 deleting 并 202，外部资源不动、generation++", async () => {
+    const u = await registerUser(app, env, "x2@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "del-2", "x2".padEnd(64, "0"));
+    await env.DB.prepare("UPDATE documents SET parse_claimed=1, parse_status='processing' WHERE id=?")
+      .bind(doc.id)
+      .run();
+
+    const res = await app.request(
+      `${docsBase(m)}/${doc.id}`,
+      { method: "DELETE", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ ok: true, deleting: true });
+    const row = await rowById(doc.id);
+    expect(row?.deletion_requested).toBe(1);
+    expect(row?.parse_status).toBe("deleting");
+    expect(row?.parse_generation).toBe(1);
+    // 外部资源保留，交由运行中的 consumer 补偿（Task 9）
+    expect(await env.BUCKET.head(doc.r2Key)).not.toBeNull();
+  });
+
+  it("重复删除（已在删除中）返回 409 DELETE_ALREADY_IN_PROGRESS", async () => {
+    const u = await registerUser(app, env, "x3@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "del-3", "x3".padEnd(64, "0"));
+    await env.DB.prepare("UPDATE documents SET parse_claimed=1, parse_status='processing' WHERE id=?")
+      .bind(doc.id)
+      .run();
+
+    const first = await app.request(
+      `${docsBase(m)}/${doc.id}`,
+      { method: "DELETE", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(first.status).toBe(202);
+    const second = await app.request(
+      `${docsBase(m)}/${doc.id}`,
+      { method: "DELETE", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(second.status).toBe(409);
+    expect(await second.json()).toEqual({ error: "DELETE_ALREADY_IN_PROGRESS" });
+  });
+});
+
+// ============ Step 6：成员列表 document_count ============
+describe("成员列表 document_count", () => {
+  it("反映真实文档数，0 文档为 0，不跨成员/用户泄露", async () => {
+    const a = await registerUser(app, env, "dc1@example.com");
+    const c = await registerUser(app, env, "dc2@example.com");
+    const aMember = await createMemberFor(app, env, a.cookie, "有文档");
+    const aEmpty = await createMemberFor(app, env, a.cookie, "空档案");
+    const cMember = await createMemberFor(app, env, c.cookie, "别人档案");
+    await seedPendingDocument(env, a.userId, aMember, "dc-1", "d1".padEnd(64, "0"));
+    await seedPendingDocument(env, a.userId, aMember, "dc-2", "d2".padEnd(64, "0"));
+    await seedPendingDocument(env, c.userId, cMember, "dc-3", "d3".padEnd(64, "0"));
+
+    const res = await app.request("/api/members", { headers: { cookie: a.cookie } }, env);
+    const list = await res.json<{ id: string; document_count: number; conversation_count: number }[]>();
+    const withDocs = list.find((x) => x.id === aMember);
+    const empty = list.find((x) => x.id === aEmpty);
+    expect(list.map((x) => x.id).sort()).toEqual([aEmpty, aMember].sort());
+    expect(withDocs?.document_count).toBe(2);
+    expect(withDocs?.conversation_count).toBe(0);
+    expect(empty?.document_count).toBe(0);
+  });
+});

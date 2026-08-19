@@ -3,6 +3,8 @@ import type { AppEnv } from "../types";
 import type { MemberDetail, MemberSummary } from "@medory/shared";
 import { createMemberSchema, updateMemberSchema } from "@medory/shared";
 import { requireMemberAccess } from "../middleware/require-member-access";
+import { finalizeDeletion } from "./documents";
+import { deleteByPrefix } from "../services/storage";
 
 // D1 行 → MemberDetail（JSON string 字段 parse 为数组）
 interface MemberRow {
@@ -52,20 +54,35 @@ function rowToDetail(r: MemberRow): MemberDetail {
 const SELECT_COLS =
   "id, name, gender, birth_date, height_cm, weight_kg, blood_type, chronic_conditions, allergies, long_term_meds, notes, created_at, updated_at";
 
+// 列表查询：真实文档计数用相关子查询（仍以 user_id 为外层边界）。M2 尚无 conversations 表，
+// conversation_count 继续用常量 0，绝不在 SQL 引用不存在的表。
+const memberListSelect = `
+  SELECT ${SELECT_COLS.split(", ")
+    .map((column) => `m.${column}`)
+    .join(", ")},
+         (SELECT COUNT(*) FROM documents d
+          WHERE d.member_id = m.id AND d.user_id = m.user_id) AS document_count,
+         0 AS conversation_count
+  FROM members m
+  WHERE m.user_id = ?
+  ORDER BY m.created_at DESC`;
+
+// 列表行：基础画像列 + 直接读出的计数。
+interface MemberListRow extends MemberRow {
+  document_count: number;
+  conversation_count: number;
+}
+
 export const members = new Hono<AppEnv>();
 
-// 列表：当前用户全部档案 + 文档/会话计数（M1 恒 0，M2/M3 替换为真实 COUNT）
+// 列表：当前用户全部档案 + 真实文档计数（会话计数 M2 恒 0）
 members.get("/", async (c) => {
   const userId = c.get("userId");
-  const rows = await c.env.DB.prepare(
-    `SELECT ${SELECT_COLS} FROM members WHERE user_id = ? ORDER BY created_at DESC`
-  )
-    .bind(userId)
-    .all<MemberRow>();
+  const rows = await c.env.DB.prepare(memberListSelect).bind(userId).all<MemberListRow>();
   const list: MemberSummary[] = rows.results.map((r) => ({
     ...rowToDetail(r),
-    document_count: 0,
-    conversation_count: 0,
+    document_count: r.document_count,
+    conversation_count: r.conversation_count,
   }));
   return c.json(list, 200);
 });
@@ -143,6 +160,26 @@ members.patch("/:memberId", requireMemberAccess, async (c) => {
 });
 
 members.delete("/:memberId", requireMemberAccess, async (c) => {
-  await c.env.DB.prepare("DELETE FROM members WHERE id = ?").bind(c.get("memberId")).run();
+  const memberId = c.get("memberId");
+  const userId = c.get("userId");
+  // 逐文档复用同一 finalizeDeletion：先标记 deleting 满足其 deletion_requested=1 前置，
+  // 再清各文档的 Vectorize 向量与 R2 原件，最后删 D1 行。
+  const docs = await c.env.DB.prepare(
+    "SELECT id, r2_key FROM documents WHERE member_id = ? AND user_id = ?"
+  )
+    .bind(memberId, userId)
+    .all<{ id: string; r2_key: string }>();
+  for (const doc of docs.results) {
+    await c.env.DB.prepare(
+      "UPDATE documents SET deletion_requested=1, parse_status='deleting' WHERE id=? AND member_id=? AND user_id=?"
+    )
+      .bind(doc.id, memberId, userId)
+      .run();
+    await finalizeDeletion(c.env, { documentId: doc.id, memberId, userId, r2Key: doc.r2_key });
+  }
+  // 兜底清整个成员前缀（含解析产出的孤儿对象）。尾斜杠必需：deleteByPrefix 是裸字符串前缀匹配，
+  // 无尾斜杠会误伤兄弟成员（如 m1 命中 m10/...）。
+  await deleteByPrefix(c.env, `users/${userId}/members/${memberId}/`);
+  await c.env.DB.prepare("DELETE FROM members WHERE id = ? AND user_id = ?").bind(memberId, userId).run();
   return c.json({ ok: true }, 200);
 });

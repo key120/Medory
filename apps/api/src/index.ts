@@ -3,6 +3,7 @@ import type { AppEnv } from "./types";
 import { health } from "./routes/health";
 import { auth } from "./routes/auth";
 import { members } from "./routes/members";
+import { documents } from "./routes/documents";
 import { requireAuth } from "./middleware/require-auth";
 
 const app = new Hono<AppEnv>();
@@ -16,5 +17,10 @@ app.route("/api/auth", auth);
 app.use("/api/members/*", requireAuth);
 app.use("/api/members", requireAuth);
 app.route("/api/members", members);
+
+// 文档子应用挂在成员之下：requireAuth（上面的 /api/members/* 已覆盖）→
+// documents 各路由首层 requireMemberAccess → 需要 :docId 的再叠加 requireDocumentAccess。
+// 路径均相对成员（/presign、/、/:docId/complete 等），memberId 由挂载前缀注入。
+app.route("/api/members/:memberId/documents", documents);
 
 export default app;
