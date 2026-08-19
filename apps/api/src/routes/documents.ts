@@ -200,6 +200,21 @@ documents.post("/:docId/complete", requireMemberAccess, requireDocumentAccess, a
     return c.json({ document_id: documentId, parse_status: row.parse_status } satisfies CompleteResponse, 200);
   }
 
+  // 先用 head() 做存在性 + 大小校验（廉价元数据，不打开 body 流）：presignPut 只签
+  // Content-Type、不约束 Content-Length，客户端可上传远超声明 size_bytes 的对象；必须在读取
+  // body 之前用 head() 拦截，避免把超大对象整段缓冲进内存（Worker OOM）。head() 无 body，
+  // 也顺带规避了 vitest 隔离存储对未消费流的 teardown 报错。
+  const head = await c.env.BUCKET.head(row.r2_key);
+  if (!head || head.size !== row.size_bytes) {
+    await c.env.DB.prepare(
+      "UPDATE documents SET parse_status = 'failed', parse_error = ? WHERE id = ? AND member_id = ? AND user_id = ?"
+    )
+      .bind("UPLOAD_SIZE_MISMATCH", documentId, memberId, userId)
+      .run();
+    return c.json({ error: "UPLOAD_INVALID" }, 409);
+  }
+
+  // 仅在对象存在且大小相符时才读 body 重算 sha256；arrayBuffer() 完整消费流，保持隔离存储回收干净。
   const object = await c.env.BUCKET.get(row.r2_key);
   if (!object) {
     await c.env.DB.prepare(
@@ -210,19 +225,7 @@ documents.post("/:docId/complete", requireMemberAccess, requireDocumentAccess, a
     return c.json({ error: "UPLOAD_INVALID" }, 409);
   }
 
-  // 完整读取字节：既用于服务端重算 sha256，也确保 R2 body 流被消费干净——
-  // 未消费的流会作为「跨 RPC 边界的存储句柄」残留，破坏 vitest 隔离存储的回收。
-  const bytes = await readObjectBytes(object);
-  if (bytes.byteLength !== row.size_bytes) {
-    await c.env.DB.prepare(
-      "UPDATE documents SET parse_status = 'failed', parse_error = ? WHERE id = ? AND member_id = ? AND user_id = ?"
-    )
-      .bind("UPLOAD_SIZE_MISMATCH", documentId, memberId, userId)
-      .run();
-    return c.json({ error: "UPLOAD_INVALID" }, 409);
-  }
-
-  const actualSha256 = await computeSha256Hex(bytes);
+  const actualSha256 = await computeSha256Hex(await readObjectBytes(object));
   if (actualSha256 !== row.sha256) {
     await c.env.DB.prepare(
       "UPDATE documents SET parse_status = 'failed', parse_error = ? WHERE id = ? AND member_id = ? AND user_id = ?"

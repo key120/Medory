@@ -345,7 +345,8 @@ describe("complete", () => {
     });
     const { document_id } = await pres.json<{ document_id: string }>();
     const row = await rowById(document_id);
-    // 写入一个尺寸不同的对象
+    // 上传一个比声明 size_bytes(4) 更大的对象（8 字节）：presign 不约束 Content-Length，
+    // complete 必须用 head() 的元数据大小在读取 body 之前就拒绝，驱动 head() 拒绝路径。
     await env.BUCKET.put(row!.r2_key, new TextEncoder().encode("datadata"));
 
     const sendSpy = vi.spyOn(env.PARSE_QUEUE, "send");
@@ -602,6 +603,34 @@ describe("delete", () => {
     );
     expect(second.status).toBe(409);
     expect(await second.json()).toEqual({ error: "DELETE_ALREADY_IN_PROGRESS" });
+  });
+});
+
+// ============ 成员删除级联清理其文档（members.ts DELETE 复用 finalizeDeletion + 前缀清扫）============
+describe("成员删除级联清理其文档", () => {
+  it("删除成员会删掉其文档行、R2 原件与成员行本身", async () => {
+    const u = await registerUser(app, env, "mc1@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "待整体删除");
+    const doc = await seedPendingDocument(env, u.userId, m, "mc-1", "mc".padEnd(64, "0"));
+    // 前置：文档行与 R2 原件都在
+    expect(await rowById(doc.id)).not.toBeNull();
+    expect(await env.BUCKET.head(doc.r2Key)).not.toBeNull();
+
+    const res = await app.request(
+      `/api/members/${m}`,
+      { method: "DELETE", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+
+    // (a) 文档行已从 D1 删除
+    expect(await rowById(doc.id)).toBeNull();
+    // (b) R2 原件已删除
+    expect(await env.BUCKET.head(doc.r2Key)).toBeNull();
+    // (c) 成员行已删除（详情 404）
+    const detail = await app.request(`/api/members/${m}`, { headers: { cookie: u.cookie } }, env);
+    expect(detail.status).toBe(404);
   });
 });
 
