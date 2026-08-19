@@ -1,4 +1,5 @@
 import type { StoredVector, VectorIndex } from "../src/services/vector-index";
+import type { ChatOptions, LLMMessage, LLMProvider, VisionInput } from "../src/services/llm/types";
 
 // 内存版 Vectorize fake：deleteByIds/upsert 直接读写 Map，query 强制 member_id filter。
 // query 缺少 member_id 时抛 MEMBER_FILTER_REQUIRED —— 检索隔离的守卫，供 Task 9 的检索用例复用；
@@ -24,4 +25,35 @@ export function createFakeVectorIndex(): VectorIndex & { vectors: Map<string, St
       return { matches: filtered, count: filtered.length };
     },
   };
+}
+
+// 离线 LLM fake：记录每次调用，按测试注入 chat/vision 的输出或错误（Error 即抛出，
+// 用于驱动重试用例）；未注入时返回稳定的默认产物。embed 返回与输入等长、维度可调的
+// 确定性向量，供索引/检索用例断言，绝不调真实模型。
+export class FakeLLMProvider implements LLMProvider {
+  chatCalls: Array<{ messages: LLMMessage[]; options?: ChatOptions }> = [];
+  visionCalls: VisionInput[] = [];
+  embedCalls: string[][] = [];
+  chatResults: Array<string | Error> = [];
+  visionResults: Array<string | Error> = [];
+  embeddingDimension = 4;
+
+  async chat(messages: LLMMessage[], options?: ChatOptions): Promise<string> {
+    this.chatCalls.push({ messages, options });
+    const result = this.chatResults.shift() ?? JSON.stringify({ payload: {}, facts: [] });
+    if (result instanceof Error) throw result;
+    return result;
+  }
+
+  async vision(input: VisionInput): Promise<string> {
+    this.visionCalls.push(input);
+    const result = this.visionResults.shift() ?? JSON.stringify({ doc_type: "other", content_md: "# 报告" });
+    if (result instanceof Error) throw result;
+    return result;
+  }
+
+  async embed(texts: string[]): Promise<number[][]> {
+    this.embedCalls.push(texts);
+    return texts.map((_text, index) => Array.from({ length: this.embeddingDimension }, (_v, dim) => index + dim));
+  }
 }
