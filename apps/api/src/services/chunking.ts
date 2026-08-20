@@ -102,12 +102,16 @@ function splitNormal(content: string, start: number, end: number): SourceRange[]
   return ranges;
 }
 
-function chooseTableEnd(rows: LineRange[], startIndex: number, tableEnd: number): number {
-  const start = rows[startIndex].start;
-  if (tableEnd - start <= MAX) return tableEnd;
+/**
+ * 选定表格续块的结束偏移。预算一律从 `sourceStart` 起算：首块的 source_text 从物理
+ * 表头开始，表头必须占用 MAX 预算，否则块长上界会变成 MAX + 表头长度。
+ * 调用方保证 `rows[startIndex].end - sourceStart <= MAX`（超长单行另走硬切）。
+ */
+function chooseTableEnd(rows: LineRange[], startIndex: number, tableEnd: number, sourceStart: number): number {
+  if (tableEnd - sourceStart <= MAX) return tableEnd;
 
-  const targetEnd = start + TARGET;
-  const maxEnd = start + MAX;
+  const targetEnd = sourceStart + TARGET;
+  const maxEnd = sourceStart + MAX;
   let selected = rows[startIndex].end;
   for (let index = startIndex; index < rows.length; index += 1) {
     const candidate = rows[index].end;
@@ -136,15 +140,32 @@ function splitTable(content: string, tableLines: LineRange[]): SourceRange[] {
   while (startIndex < rows.length) {
     const includesTableHeader = startIndex === 0;
     const sourceStart = includesTableHeader ? tableStart : rows[startIndex].start;
-    const end = chooseTableEnd(rows, startIndex, tableEnd);
+
+    // 整行放不进预算（超长单元格，或首块的表头+首行已超限）：改按字符硬切。
+    // 宁可切断表格行，也不能产出超限块——embedding 侧的 truncate_inputs 会静默丢尾，
+    // 而 source_text 仍宣称覆盖完整范围，尾部内容将永远召不回。
+    if (rows[startIndex].end - sourceStart > MAX) {
+      const hardCuts = splitNormal(content, sourceStart, rows[startIndex].end);
+      hardCuts.forEach((cut, cutIndex) => {
+        ranges.push({
+          ...cut,
+          tableHeader: header,
+          // 只有从 tableStart 起的第一段才物理包含表头
+          includesTableHeader: includesTableHeader && cutIndex === 0,
+        });
+      });
+      startIndex += 1;
+      continue;
+    }
+
+    const end = chooseTableEnd(rows, startIndex, tableEnd, sourceStart);
     ranges.push({ start: sourceStart, end, tableHeader: header, includesTableHeader });
     if (end >= tableEnd) break;
 
+    // 续块从「距上一块尾部约 OVERLAP」的整行开始；已被上一块覆盖完的行直接跳过。
     const overlapTarget = end - OVERLAP;
     let nextIndex = startIndex + 1;
     while (nextIndex < rows.length && rows[nextIndex].end <= overlapTarget) nextIndex += 1;
-    // A very long row can make exact overlap impossible; always make progress.
-    if (nextIndex <= startIndex) nextIndex = startIndex + 1;
     startIndex = nextIndex;
   }
   return ranges;
@@ -219,5 +240,3 @@ export function chunkMarkdown(content: string, context: ChunkContext): ChunkDraf
     };
   });
 }
-
-export { MAX as CHUNK_MAX, OVERLAP as CHUNK_OVERLAP, TARGET as CHUNK_TARGET };

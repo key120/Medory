@@ -92,11 +92,34 @@ const scannedPdf = assemblePdf([
   contentStreamObject(scannedStream), // 4
 ]);
 
+// ---- cover-page.pdf：两页。第 1 页是文字极少的封面（远低于 200 字），第 2 页正文充足。
+// 用于守住「首页封面不得把整份可用文档误判为无文本层」——判据必须按全文文本总量摊算，
+// 而非要求每一页都独立达标。----
+const coverLines = ["Health Checkup Report Cover Sheet Only."];
+const coverBodyLines = Array.from(
+  { length: 9 },
+  (_v, i) => `Body line ${String(i + 1).padStart(2, "0")} carries substantive report content.`
+);
+
+const coverPagePdf = assemblePdf([
+  "<< /Type /Catalog /Pages 2 0 R >>", // 1
+  "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>", // 2
+  "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>", // 3
+  "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>", // 4
+  "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>", // 5
+  contentStreamObject(textPageStream(coverLines)), // 6
+  contentStreamObject(textPageStream(coverBodyLines)), // 7
+]);
+
 writeFileSync(join(here, "text.pdf"), textPdf, "latin1");
 writeFileSync(join(here, "scanned.pdf"), scannedPdf, "latin1");
+writeFileSync(join(here, "cover-page.pdf"), coverPagePdf, "latin1");
 
 // 便于人工核对页面文本长度是否达标
 const glyphs1 = page1Lines.join("").length;
 const glyphs2 = page2Lines.join("").length;
 console.log(`text.pdf: ${textPdf.length} bytes, page1 glyphs=${glyphs1}, page2 glyphs=${glyphs2}`);
 console.log(`scanned.pdf: ${scannedPdf.length} bytes, no text operators`);
+console.log(
+  `cover-page.pdf: ${coverPagePdf.length} bytes, cover glyphs=${coverLines.join("").length}, body glyphs=${coverBodyLines.join("").length}`
+);

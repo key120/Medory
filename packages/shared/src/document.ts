@@ -240,6 +240,14 @@ export const transcribeResultSchema = z.object({
 });
 export type TranscribeResult = z.infer<typeof transcribeResultSchema>;
 
+/**
+ * 只含信封元数据的转录结果：正文另有可信来源时使用。
+ * PDF 文本层已由 unpdf 抽出完整原文，正文不再经模型往返（避免静默截断/改写），
+ * 模型只补 doc_type/doc_date/机构等可从文本本身识别的字段。
+ */
+export const transcribeEnvelopeSchema = transcribeResultSchema.omit({ content_md: true });
+export type TranscribeEnvelope = z.infer<typeof transcribeEnvelopeSchema>;
+
 /** 第 3 层：facts 兜底（规格 3.4） */
 export const extractedFactSchema = z.object({
   category: z.enum(FACT_CATEGORIES),
@@ -265,6 +273,18 @@ export const structureResultSchema = z.object({
   facts: z.array(extractedFactSchema).default([]),
 });
 export type StructureResult = z.infer<typeof structureResultSchema>;
+
+/**
+ * ④b 的解析松壳：payload 仍按类型校验，但 facts 只校验「是数组」。
+ * facts 是逐条可丢弃的兜底数据，用全有或全无的 z.array(extractedFactSchema)
+ * 会让一条畸形 fact 连坐 payload 与同轮其他合法 fact；调用方改为逐条
+ * extractedFactSchema.safeParse 丢坏留好。strict 的 structureResultSchema
+ * 仍是「一次完全合规输出」的契约描述。
+ */
+export const structureShellSchema = structureResultSchema.extend({
+  facts: z.array(z.unknown()).default([]),
+});
+export type StructureShell = z.infer<typeof structureShellSchema>;
 
 /** 把模型自造的 doc_type 收敛到预设枚举，未命中归 other（规格 3.4） */
 export function normalizeDocType(raw: string | null | undefined): DocType {

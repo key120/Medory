@@ -66,10 +66,33 @@ describe("parseDocument", () => {
     const result = await parseDocument(fake, { ...pdfInput, extractedPdfText: "# 已抽取文本" });
 
     expect(result.status).toBe("done");
-    expect(result.content_md).toBe("# PDF 转录");
+    // 文本层 PDF 的正文以抽取原文为准，模型只负责 envelope 元数据
+    expect(result.content_md).toBe("# 已抽取文本");
     expect(fake.visionCalls).toHaveLength(0);
     expect(fake.chatCalls).toHaveLength(2);
     expect(fake.chatCalls[0].messages.map((message) => message.content).join("\n")).toContain("# 已抽取文本");
+  });
+
+  it("模型截断正文时 text PDF 仍保留完整抽取原文", async () => {
+    const fake = new FakeLLMProvider();
+    const extracted = `## 第 1 页\n\n${"检验明细行 ".repeat(200)}`;
+    fake.chatResults.push(
+      JSON.stringify({
+        doc_type: "lab_report",
+        doc_date: "2026-03-14",
+        institution: "浙一医院",
+        content_md: "# 已截断",
+      }),
+      JSON.stringify({ payload: { items: [] }, facts: [] })
+    );
+
+    const result = await parseDocument(fake, { ...pdfInput, extractedPdfText: extracted });
+
+    // content_md 是 Vectorize 的最终兜底，绝不能被模型静默截断
+    expect(result.content_md).toBe(extracted);
+    expect(result.doc_date).toBe("2026-03-14");
+    expect(result.institution).toBe("浙一医院");
+    expect(result.status).toBe("done");
   });
 
   it("结构化两次校验失败时 partial，全文仍返回", async () => {
@@ -121,13 +144,35 @@ describe("parseDocument", () => {
     expect(fake.chatCalls).toHaveLength(0);
   });
 
+  it("转录失败的错误消息不回写模型输出", async () => {
+    const fake = new FakeLLMProvider();
+    // 模型前置复述患者信息又输出非法 JSON：错误消息会落进 documents.parse_error
+    fake.visionResults.push('患者张小美的报告 {"doc_type":', '仍然不是 JSON，患者张小美');
+
+    const error = await parseDocument(fake, imageInput).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ParseError);
+    expect((error as ParseError).code).toBe("TRANSCRIPTION_FAILED");
+    expect((error as ParseError).message).not.toContain("张小美");
+  });
+
+  it("不支持的 MIME 抛专用错误码", async () => {
+    const fake = new FakeLLMProvider();
+
+    await expect(
+      parseDocument(fake, { bytes: new Uint8Array([1]).buffer, mimeType: "text/plain" })
+    ).rejects.toMatchObject({ code: "UNSUPPORTED_MIME_TYPE" });
+    expect(fake.chatCalls).toHaveLength(0);
+    expect(fake.visionCalls).toHaveLength(0);
+  });
+
   it("结构化首次 schema 失败时把 issues 放入重试提示，第二次成功", async () => {
     const fake = new FakeLLMProvider();
     fake.visionResults.push(
       JSON.stringify({ doc_type: "lab_report", content_md: "空腹血糖 8.9", doc_date: null })
     );
     fake.chatResults.push(
-      JSON.stringify({ payload: { wrong: true }, facts: [{ category: "bad" }] }),
+      JSON.stringify({ payload: { items: "不是数组" }, facts: [] }),
       JSON.stringify({ payload: { items: [] }, facts: [] })
     );
 
@@ -137,8 +182,35 @@ describe("parseDocument", () => {
     expect(result.payload).toEqual({ items: [] });
     expect(fake.chatCalls).toHaveLength(2);
     expect(fake.chatCalls[1].messages.map((message) => message.content).join("\n")).toContain("issues");
-    expect(fake.chatCalls[1].messages.map((message) => message.content).join("\n")).toContain("category");
+    expect(fake.chatCalls[1].messages.map((message) => message.content).join("\n")).toContain("items");
     expect(fake.chatCalls[1].messages.map((message) => message.content).join("\n")).not.toContain("AQID");
+  });
+
+  it("单条畸形 fact 不连坐 payload 与同轮合法 fact", async () => {
+    const fake = new FakeLLMProvider();
+    const content = "空腹血糖 8.9\n总胆固醇 5.2";
+    fake.visionResults.push(
+      JSON.stringify({ doc_type: "lab_report", doc_date: "2026-03-14", content_md: content })
+    );
+    fake.chatResults.push(
+      JSON.stringify({
+        payload: { items: [{ name: "空腹血糖", value: 8.9 }] },
+        facts: [
+          // category 不在枚举内：只应丢这一条
+          { category: "血糖类", name: "空腹血糖", value_num: 8.9, source_quote: "空腹血糖 8.9" },
+          { category: "lab", name: "总胆固醇", value_num: 5.2, source_quote: "总胆固醇 5.2" },
+        ],
+      })
+    );
+
+    const result = await parseDocument(fake, imageInput);
+
+    expect(result.status).toBe("done");
+    expect(result.payload).toEqual({ items: [{ name: "空腹血糖", value: 8.9 }] });
+    expect(result.facts).toHaveLength(1);
+    expect(result.facts[0]).toMatchObject({ name: "总胆固醇", name_norm: "cholesterol_total" });
+    // 坏 fact 属于可丢弃降级，不该额外烧一轮模型调用
+    expect(fake.chatCalls).toHaveLength(1);
   });
 
   it("facts 使用 envelope 日期、忽略模型 name_norm，并丢弃无引用事实", async () => {

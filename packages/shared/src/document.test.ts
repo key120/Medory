@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   presignRequestSchema,
   transcribeResultSchema,
+  transcribeEnvelopeSchema,
   structureResultSchema,
+  structureShellSchema,
   docTypePayloadSchemas,
   normalizeDocType,
   MAX_FILE_BYTES,
@@ -48,6 +50,23 @@ describe("transcribeResultSchema", () => {
   });
 });
 
+describe("transcribeEnvelopeSchema", () => {
+  it("不要求 content_md：正文另有可信来源（PDF 文本层）时只取信封字段", () => {
+    const res = transcribeEnvelopeSchema.safeParse({
+      doc_type: "lab_report",
+      doc_date: "2026-03-14",
+      institution: "浙一医院",
+    });
+    expect(res.success).toBe(true);
+    expect(res.success && "content_md" in res.data).toBe(false);
+  });
+
+  it("仍校验信封字段格式", () => {
+    const res = transcribeEnvelopeSchema.safeParse({ doc_type: "lab_report", doc_date: "2026/03/14" });
+    expect(res.success).toBe(false);
+  });
+});
+
 describe("structureResultSchema", () => {
   it("facts 缺失时默认为空数组", () => {
     expect(structureResultSchema.parse({}).facts).toEqual([]);
@@ -58,6 +77,25 @@ describe("structureResultSchema", () => {
       facts: [{ category: "lab", name: "空腹血糖", value_num: 8.9 }],
     });
     expect(res.success).toBe(false);
+  });
+});
+
+describe("structureShellSchema", () => {
+  it("facts 逐条不校验，交由调用方丢坏留好", () => {
+    const res = structureShellSchema.safeParse({
+      payload: { items: [] },
+      facts: [{ category: "血糖类" }, { category: "lab", name: "总胆固醇", source_quote: "总胆固醇 5.2" }],
+    });
+    expect(res.success).toBe(true);
+    expect(res.success && res.data.facts).toHaveLength(2);
+  });
+
+  it("facts 不是数组时整体失败", () => {
+    expect(structureShellSchema.safeParse({ facts: "两条" }).success).toBe(false);
+  });
+
+  it("facts 缺失时默认为空数组", () => {
+    expect(structureShellSchema.parse({}).facts).toEqual([]);
   });
 });
 
