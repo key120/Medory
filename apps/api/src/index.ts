@@ -1,12 +1,14 @@
 import { Hono } from "hono";
-import type { AppEnv } from "./types";
+import type { AppEnv, Env, ParseMessage } from "./types";
 import { health } from "./routes/health";
 import { auth } from "./routes/auth";
 import { members } from "./routes/members";
 import { documents } from "./routes/documents";
 import { requireAuth } from "./middleware/require-auth";
+import { handleParseQueue } from "./queue";
 
-const app = new Hono<AppEnv>();
+// 具名导出，供测试直接 app.request(...)；默认导出是 { fetch, queue } 的 Worker handler。
+export const app = new Hono<AppEnv>();
 
 // 所有 API 挂在 /api 前缀下（同域部署，前端以 /api/* 调用）
 app.route("/api/health", health);
@@ -23,4 +25,11 @@ app.route("/api/members", members);
 // 路径均相对成员（/presign、/、/:docId/complete 等），memberId 由挂载前缀注入。
 app.route("/api/members/:memberId/documents", documents);
 
-export default app;
+// 同一个 Worker 既是 HTTP 入口也是 Queue consumer。app.fetch 本身即合法 handler，
+// 不要 .bind(app)（Hono 官方组合示例即 fetch: app.fetch）。route/use 全部装配完毕后再建对象。
+const worker = {
+  fetch: app.fetch,
+  queue: handleParseQueue,
+} satisfies ExportedHandler<Env, ParseMessage>;
+
+export default worker;

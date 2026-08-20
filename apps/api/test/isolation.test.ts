@@ -1,6 +1,6 @@
 import { env, applyD1Migrations } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import app from "../src/index";
+import { app } from "../src/index";
 import { registerUser, seedPendingDocument } from "./helpers";
 import { createFakeVectorIndex } from "./fakes";
 

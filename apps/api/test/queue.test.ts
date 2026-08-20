@@ -1,0 +1,285 @@
+import { env, applyD1Migrations, createExecutionContext, createMessageBatch, getQueueResult } from "cloudflare:test";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { FakeLLMProvider, createFakeVectorIndex } from "./fakes";
+import { handleParseBatch, processDocument, type QueueDeps } from "../src/queue";
+import type { ParseMessage } from "../src/types";
+import type { VectorIndex } from "../src/services/vector-index";
+
+// PDF fixtures：纯 ASCII，Vite ?raw 以 UTF-8 往返字节。
+// @ts-expect-error Vite raw asset import
+import scannedPdfRaw from "./fixtures/scanned.pdf?raw";
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+beforeEach(async () => {
+  await env.DB.exec(
+    "DELETE FROM document_facts;\nDELETE FROM chunks;\nDELETE FROM documents;\nDELETE FROM members;\nDELETE FROM users;"
+  );
+  let cursor: string | undefined;
+  do {
+    const page = await env.BUCKET.list({ cursor });
+    if (page.objects.length) await env.BUCKET.delete(page.objects.map((item) => item.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+});
+
+const USER = "user-1";
+const MEMBER = "member-1";
+const DOC = "doc-1";
+
+// 落 user→member→document(processing) 链并把内容写入 R2；返回 r2_key。
+async function seedProcessing(options: {
+  mime?: string;
+  bytes?: Uint8Array;
+  generation?: number;
+} = {}): Promise<string> {
+  const mime = options.mime ?? "image/jpeg";
+  const bytes = options.bytes ?? new TextEncoder().encode("图片字节");
+  const generation = options.generation ?? 1;
+  const ext = mime === "application/pdf" ? "pdf" : "jpg";
+  const r2Key = `users/${USER}/members/${MEMBER}/${DOC}.${ext}`;
+
+  await env.DB.prepare("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)")
+    .bind(USER, "u@example.com", Date.now())
+    .run();
+  await env.DB.prepare("INSERT INTO members (id, user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(MEMBER, USER, "妈妈", Date.now(), Date.now())
+    .run();
+  await env.DB.prepare(
+    `INSERT INTO documents
+      (id, member_id, user_id, r2_key, file_name, mime_type, size_bytes, sha256,
+       parse_status, parse_attempts, parse_generation, parse_claimed, deletion_requested, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'processing', 0, ?, 0, 0, ?)`
+  )
+    .bind(DOC, MEMBER, USER, r2Key, "报告." + ext, mime, bytes.byteLength, "f".repeat(64), generation, Date.now())
+    .run();
+  await env.BUCKET.put(r2Key, bytes);
+  return r2Key;
+}
+
+async function statusOf(docId: string) {
+  return env.DB.prepare(
+    "SELECT parse_status, parse_attempts, parse_error, parse_claimed, parse_generation, deletion_requested FROM documents WHERE id = ?"
+  )
+    .bind(docId)
+    .first<{
+      parse_status: string;
+      parse_attempts: number;
+      parse_error: string | null;
+      parse_claimed: number;
+      parse_generation: number;
+      deletion_requested: number;
+    }>();
+}
+
+// createMessageBatch<ParseMessage> 会按 ServiceBindingQueueMessage<ParseMessage> 结构校验此返回值。
+function message(docId: string, attempts: number, overrides: Partial<ParseMessage> = {}) {
+  const body: ParseMessage = {
+    document_id: docId,
+    member_id: MEMBER,
+    user_id: USER,
+    parse_generation: 1,
+    ...overrides,
+  };
+  return { id: `msg-${docId}`, timestamp: new Date(0), attempts, body };
+}
+
+function createDeps(overrides: Partial<QueueDeps> = {}): QueueDeps {
+  return {
+    db: env.DB,
+    bucket: env.BUCKET,
+    index: createFakeVectorIndex(),
+    provider: new FakeLLMProvider(),
+    ...overrides,
+  };
+}
+
+const validEnvelope = JSON.stringify({ doc_type: "lab_report", doc_date: "2026-03-14", content_md: "空腹血糖 8.9" });
+
+describe("handleParseBatch / processDocument", () => {
+  it("成功解析置 done 并 ack", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(validEnvelope);
+    const deps = createDeps({ provider });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 1)]);
+    const ctx = createExecutionContext();
+
+    await handleParseBatch(batch, deps, ctx);
+
+    const result = await getQueueResult(batch, ctx);
+    expect(result.explicitAcks).toEqual(["msg-doc-1"]);
+    expect(result.retryMessages).toEqual([]);
+    const status = await statusOf(DOC);
+    expect(status).toMatchObject({ parse_status: "done", parse_attempts: 1, parse_error: null, parse_claimed: 0 });
+  });
+
+  it("结构化失败仍索引全文，置 partial 并 ack", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(validEnvelope);
+    provider.chatResults.push("invalid", "still invalid");
+    const index = createFakeVectorIndex();
+    const deps = createDeps({ provider, index });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 1)]);
+    const ctx = createExecutionContext();
+
+    await handleParseBatch(batch, deps, ctx);
+
+    expect((await statusOf(DOC))?.parse_status).toBe("partial");
+    expect(index.vectors.size).toBeGreaterThan(0);
+    expect((await getQueueResult(batch, ctx)).explicitAcks).toEqual(["msg-doc-1"]);
+  });
+
+  it("可重试失败在 attempts<3 时 retry，状态保持 processing 且释放 claim", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    // 两次转录都失败 → TRANSCRIPTION_FAILED（可重试）
+    provider.visionResults.push(new Error("LLM_HTTP_503"), new Error("LLM_HTTP_503"));
+    const deps = createDeps({ provider });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 1)]);
+    const ctx = createExecutionContext();
+
+    await handleParseBatch(batch, deps, ctx);
+
+    const result = await getQueueResult(batch, ctx);
+    expect(result.retryMessages.map((item: { msgId: string }) => item.msgId)).toContain("msg-doc-1");
+    expect(result.explicitAcks).toEqual([]);
+    const status = await statusOf(DOC);
+    // 保持 processing（不是 pending）：下一次 Queue delivery 的 claim CAS 要求 status='processing'
+    expect(status).toMatchObject({ parse_status: "processing", parse_claimed: 0, parse_attempts: 1 });
+    expect(status?.parse_error).toBe("TRANSCRIPTION_FAILED");
+  });
+
+  it("第三次仍失败置 failed 并 ack，避免第四次重复计费", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(new Error("LLM_HTTP_503"), new Error("LLM_HTTP_503"));
+    const deps = createDeps({ provider });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 3)]);
+    const ctx = createExecutionContext();
+
+    await handleParseBatch(batch, deps, ctx);
+
+    const result = await getQueueResult(batch, ctx);
+    expect(result.explicitAcks).toContain("msg-doc-1");
+    expect(result.retryMessages).toEqual([]);
+    const status = await statusOf(DOC);
+    expect(status?.parse_status).toBe("failed");
+    expect(status?.parse_error).toBe("TRANSCRIPTION_FAILED");
+  });
+
+  it("扫描件 PDF 第一次即 failed 并 ack（不可重试业务错误）", async () => {
+    await seedProcessing({ mime: "application/pdf", bytes: new TextEncoder().encode(scannedPdfRaw as string) });
+    const provider = new FakeLLMProvider();
+    const deps = createDeps({ provider });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 1)]);
+    const ctx = createExecutionContext();
+
+    await handleParseBatch(batch, deps, ctx);
+
+    const result = await getQueueResult(batch, ctx);
+    expect(result.explicitAcks).toContain("msg-doc-1");
+    expect(result.retryMessages).toEqual([]);
+    expect((await statusOf(DOC))?.parse_error).toBe("SCANNED_PDF_UNSUPPORTED");
+    expect((await statusOf(DOC))?.parse_status).toBe("failed");
+    // 扫描件不进模型
+    expect(provider.visionCalls).toHaveLength(0);
+    expect(provider.chatCalls).toHaveLength(0);
+  });
+
+  it("平台级 handler 异常不 ack，交给 Queue 重试/DLQ", async () => {
+    await seedProcessing();
+    const brokenDeps = createDeps({
+      db: {
+        prepare() {
+          throw new Error("HANDLER_CRASH");
+        },
+      } as unknown as D1Database,
+    });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 1)]);
+    const ctx = createExecutionContext();
+
+    await expect(handleParseBatch(batch, brokenDeps, ctx)).rejects.toThrow("HANDLER_CRASH");
+
+    const result = await getQueueResult(batch, ctx);
+    expect(result.explicitAcks).toEqual([]);
+    expect(result.retryMessages).toEqual([]);
+  });
+
+  it("旧 generation 消息只抛 STALE，不访问 R2 或模型", async () => {
+    await seedProcessing({ generation: 2 });
+    const provider = new FakeLLMProvider();
+    const deps = createDeps({ provider });
+    // 消息 generation=1，文档已在 generation=2
+    const stale: ParseMessage = { document_id: DOC, member_id: MEMBER, user_id: USER, parse_generation: 1 };
+
+    await expect(processDocument(deps, stale)).rejects.toMatchObject({ code: "STALE_QUEUE_MESSAGE" });
+    expect(provider.visionCalls).toHaveLength(0);
+  });
+
+  it("消息 member_id 与文档不符时 fail closed，不调用模型", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    const deps = createDeps({ provider });
+    const forged: ParseMessage = { document_id: DOC, member_id: "member-B", user_id: USER, parse_generation: 1 };
+
+    await expect(processDocument(deps, forged)).rejects.toMatchObject({ code: "CROSS_MEMBER_MESSAGE" });
+    expect(provider.visionCalls).toHaveLength(0);
+    // 真实文档（member-1）不被误标 failed
+    expect((await statusOf(DOC))?.parse_status).toBe("processing");
+  });
+
+  it("CROSS_MEMBER_MESSAGE 经 handler 记录后 ack，且不把真实文档写成 failed", async () => {
+    await seedProcessing();
+    const deps = createDeps();
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 1, { member_id: "member-B" })]);
+    const ctx = createExecutionContext();
+
+    await handleParseBatch(batch, deps, ctx);
+
+    const result = await getQueueResult(batch, ctx);
+    expect(result.explicitAcks).toContain("msg-doc-1");
+    expect((await statusOf(DOC))?.parse_status).toBe("processing");
+  });
+
+  it("同 generation 并发重复投递只有一个 consumer 调用模型", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(validEnvelope);
+    const deps = createDeps({ provider });
+    const current: ParseMessage = { document_id: DOC, member_id: MEMBER, user_id: USER, parse_generation: 1 };
+
+    const first = processDocument(deps, current);
+    const second = processDocument(deps, current);
+    await expect(second).rejects.toMatchObject({ code: "DUPLICATE_QUEUE_DELIVERY" });
+    await first;
+
+    expect(provider.visionCalls).toHaveLength(1);
+  });
+
+  it("删除请求赢得终态 CAS 时补偿本次已写向量", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(validEnvelope);
+    const index: VectorIndex & { vectors: Map<string, unknown> } = createFakeVectorIndex();
+    // 在 indexer 完成、finalize CAS 之前，模拟用户删除赢得竞态：置 deletion_requested + 失效 generation
+    const deps = createDeps({
+      provider,
+      index,
+      onBeforeFinalize: async () => {
+        await env.DB.prepare(
+          "UPDATE documents SET deletion_requested=1, parse_generation=parse_generation+1 WHERE id=?"
+        )
+          .bind(DOC)
+          .run();
+      },
+    });
+    const current: ParseMessage = { document_id: DOC, member_id: MEMBER, user_id: USER, parse_generation: 1 };
+
+    await expect(processDocument(deps, current)).rejects.toMatchObject({ code: "STALE_QUEUE_MESSAGE" });
+    // 本次已写入的向量必须被补偿删除，绝不留孤儿
+    expect([...index.vectors.keys()].filter((id) => id.startsWith("doc-1:"))).toEqual([]);
+  });
+});

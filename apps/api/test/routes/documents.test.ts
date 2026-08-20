@@ -1,6 +1,6 @@
 import { env, applyD1Migrations } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import app from "../../src/index";
+import { app } from "../../src/index";
 import { computeSha256Hex } from "../../src/services/storage";
 import { createMemberFor, registerUser, seedPendingDocument } from "../helpers";
 
