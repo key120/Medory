@@ -1,0 +1,68 @@
+import { useState } from "react";
+import { FileText } from "lucide-react";
+import type { DocumentSummary, ParseStatus } from "@medory/shared";
+import { cn } from "@/lib/utils";
+import { PARSE_STATUS_CLASSES, docTypeLabel, parseStatusLabel } from "./docLabels";
+
+interface DocumentCardProps {
+  document: DocumentSummary;
+  memberId: string;
+  onOpen: (document: DocumentSummary) => void;
+}
+
+export function StatusBadge({ status }: { status: ParseStatus }) {
+  return (
+    <span
+      className={cn(
+        // 固定高度：状态文字长短变化不得让卡片抖动
+        "inline-flex h-6 shrink-0 items-center rounded-pill px-2 text-xs font-semibold",
+        PARSE_STATUS_CLASSES[status]
+      )}
+    >
+      {parseStatusLabel(status)}
+    </span>
+  );
+}
+
+export function DocumentCard({ document, memberId, onOpen }: DocumentCardProps) {
+  const [loaded, setLoaded] = useState(false);
+  // 同源成员嵌套路由，浏览器自动跟随 302 到短时签名 URL；绝不接受外部 URL
+  const fileUrl = `/api/members/${memberId}/documents/${document.id}/file`;
+  const isImage = document.mime_type.startsWith("image/");
+
+  return (
+    <article className="group overflow-hidden rounded-card bg-card shadow-card transition-shadow hover:shadow-lift">
+      <button type="button" className="block w-full text-left" onClick={() => onOpen(document)}>
+        <div data-testid="doc-thumb" className="aspect-[4/3] overflow-hidden bg-black/5">
+          {isImage ? (
+            <img
+              className={cn(
+                "h-full w-full object-cover transition-opacity duration-300",
+                loaded ? "opacity-100" : "opacity-0"
+              )}
+              src={fileUrl}
+              alt={`${document.file_name} 缩略图`}
+              loading="lazy"
+              onLoad={() => setLoaded(true)}
+            />
+          ) : (
+            <div className="grid h-full place-items-center">
+              <FileText className="h-12 w-12 text-brand/70" aria-hidden />
+            </div>
+          )}
+        </div>
+        <div className="p-4">
+          <div className="flex items-start justify-between gap-3">
+            <h3 className="min-w-0 truncate text-sm font-semibold text-ink" title={document.file_name}>
+              {document.file_name}
+            </h3>
+            <StatusBadge status={document.parse_status} />
+          </div>
+          <p data-testid="doc-summary" className="mt-2 line-clamp-2 min-h-10 text-sm text-ink-soft">
+            {document.summary ?? docTypeLabel(document.doc_type)}
+          </p>
+        </div>
+      </button>
+    </article>
+  );
+}

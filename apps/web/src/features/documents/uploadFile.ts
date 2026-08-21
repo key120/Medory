@@ -1,4 +1,3 @@
-import heic2any from "heic2any";
 import {
   ACCEPTED_MIME_TYPES,
   MAX_FILE_BYTES,
@@ -21,10 +20,14 @@ export interface UploadResult {
 /**
  * HEIC → JPEG。必须在计算 size/hash 之前完成：presign 提交的值要描述**实际上传的字节**，
  * 否则 complete 的服务端重算校验必然不一致。type 为空的系统导出文件按扩展名兜底识别。
+ *
+ * heic2any 在模块顶层就 new Worker() 并带上 libheif wasm，所以只在真的遇到 HEIC 时
+ * 动态导入 —— 否则每个引用本模块的页面都会白付这份体积与一个常驻 worker。
  */
 async function normalizeFile(file: File): Promise<File> {
   const isHeic = file.type === "image/heic" || /\.heic$/i.test(file.name);
   if (!isHeic) return file;
+  const { default: heic2any } = await import("heic2any");
   const converted = await heic2any({ blob: file, toType: "image/jpeg", quality: 0.9 });
   const blob = Array.isArray(converted) ? converted[0] : converted;
   return new File([blob], file.name.replace(/\.heic$/i, ".jpg"), { type: "image/jpeg" });

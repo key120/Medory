@@ -1,0 +1,191 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { DocumentDetail, DocumentSummary } from "@medory/shared";
+import { DocumentPreviewDialog } from "./DocumentPreviewDialog";
+import { useDocument, useDeleteDocument, useReparseDocument } from "./useDocuments";
+
+vi.mock("./useDocuments", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./useDocuments")>();
+  return {
+    ...actual,
+    useDocument: vi.fn(),
+    useDeleteDocument: vi.fn(),
+    useReparseDocument: vi.fn(),
+  };
+});
+
+afterEach(() => cleanup());
+
+const deleteMutate = vi.fn();
+const reparseMutate = vi.fn();
+
+function summary(overrides: Partial<DocumentSummary> = {}): DocumentSummary {
+  return {
+    id: "doc-1",
+    member_id: "member-1",
+    file_name: "化验单.jpg",
+    mime_type: "image/jpeg",
+    size_bytes: 1024,
+    doc_type: "lab_report",
+    doc_date: "2026-03-14",
+    institution: "浙一医院",
+    department: "内分泌科",
+    summary: "空腹血糖偏高",
+    parse_status: "done",
+    parse_error: null,
+    created_at: 1,
+    ...overrides,
+  };
+}
+
+function detail(overrides: Partial<DocumentDetail> = {}): DocumentDetail {
+  return {
+    ...summary(),
+    patient_name: "张三",
+    content_md: "## 检验报告\n空腹血糖 8.9 mmol/L",
+    payload: { items: [] },
+    facts: [],
+    ...overrides,
+  };
+}
+
+function setDetail(data: DocumentDetail | undefined, state: { isLoading?: boolean } = {}) {
+  vi.mocked(useDocument).mockReturnValue({ data, isLoading: state.isLoading ?? false } as never);
+}
+
+function renderDialog(doc: DocumentSummary | null = summary()) {
+  const qc = new QueryClient();
+  return render(
+    <QueryClientProvider client={qc}>
+      <DocumentPreviewDialog document={doc} memberId="member-1" open={doc !== null} onOpenChange={vi.fn()} />
+    </QueryClientProvider>
+  );
+}
+
+beforeEach(() => {
+  deleteMutate.mockReset();
+  reparseMutate.mockReset();
+  vi.mocked(useDeleteDocument).mockReturnValue({ mutateAsync: deleteMutate, isPending: false } as never);
+  vi.mocked(useReparseDocument).mockReturnValue({ mutateAsync: reparseMutate, isPending: false } as never);
+  setDetail(detail());
+});
+
+describe("DocumentPreviewDialog", () => {
+  it("图片原件用带 memberId/docId 的同源 URL", () => {
+    renderDialog();
+
+    const img = screen.getByRole("img", { name: "化验单.jpg 原件" }) as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe("/api/members/member-1/documents/doc-1/file");
+  });
+
+  it("PDF 用 iframe 内嵌同源 URL，不用外部查看器", () => {
+    setDetail(detail({ mime_type: "application/pdf", file_name: "报告.pdf" }));
+    renderDialog(summary({ mime_type: "application/pdf", file_name: "报告.pdf" }));
+
+    const frame = screen.getByTitle("报告.pdf 原件") as HTMLIFrameElement;
+    expect(frame.getAttribute("src")).toBe("/api/members/member-1/documents/doc-1/file");
+  });
+
+  it("显示元数据：机构、科室、日期", () => {
+    renderDialog();
+
+    expect(screen.getByText("浙一医院")).toBeTruthy();
+    expect(screen.getByText("内分泌科")).toBeTruthy();
+    expect(screen.getByText("2026-03-14")).toBeTruthy();
+  });
+
+  it("done 状态展示 content_md 纯文本预览", () => {
+    renderDialog();
+
+    expect(screen.getByText(/空腹血糖 8\.9 mmol\/L/)).toBeTruthy();
+  });
+
+  it("partial 明确说明全文可检索、部分字段未提取", () => {
+    setDetail(detail({ parse_status: "partial" }));
+    renderDialog(summary({ parse_status: "partial" }));
+
+    const notice = screen.getByRole("note").textContent ?? "";
+    expect(notice).toContain("全文已保存");
+    expect(notice).toContain("检索");
+    expect(notice).toContain("部分结构化字段未提取");
+  });
+
+  it("failed 提供重试解析按钮并调用 mutation", async () => {
+    const user = userEvent.setup();
+    setDetail(detail({ parse_status: "failed", content_md: null }));
+    renderDialog(summary({ parse_status: "failed" }));
+
+    await user.click(screen.getByRole("button", { name: "重试解析" }));
+
+    expect(reparseMutate).toHaveBeenCalledWith("doc-1");
+  });
+
+  it("partial 也提供重试解析", () => {
+    setDetail(detail({ parse_status: "partial" }));
+    renderDialog(summary({ parse_status: "partial" }));
+
+    expect(screen.getByRole("button", { name: "重试解析" })).toBeTruthy();
+  });
+
+  it("done 不显示重试解析", () => {
+    renderDialog();
+
+    expect(screen.queryByRole("button", { name: "重试解析" })).toBeNull();
+  });
+
+  it("删除需二次确认，确认文案含文件名与不可恢复提醒", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.click(screen.getByRole("button", { name: "删除资料" }));
+
+    const confirm = screen.getByTestId("delete-confirm").textContent ?? "";
+    expect(confirm).toContain("化验单.jpg");
+    expect(confirm).toContain("不可恢复");
+    // 未确认前绝不发删除请求
+    expect(deleteMutate).not.toHaveBeenCalled();
+  });
+
+  it("确认后调用删除并关闭 dialog", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const qc = new QueryClient();
+    deleteMutate.mockResolvedValue(undefined);
+    render(
+      <QueryClientProvider client={qc}>
+        <DocumentPreviewDialog document={summary()} memberId="member-1" open onOpenChange={onOpenChange} />
+      </QueryClientProvider>
+    );
+
+    await user.click(screen.getByRole("button", { name: "删除资料" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+
+    expect(deleteMutate).toHaveBeenCalledWith("doc-1");
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("可取消删除确认，不发请求", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.click(screen.getByRole("button", { name: "删除资料" }));
+    await user.click(screen.getByRole("button", { name: "取消" }));
+
+    expect(deleteMutate).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("delete-confirm")).toBeNull();
+  });
+
+  it("document 为 null 时不渲染", () => {
+    const { container } = renderDialog(null);
+    expect(container.textContent).toBe("");
+  });
+
+  it("解析失败时展示错误码，便于反馈问题", () => {
+    setDetail(detail({ parse_status: "failed", parse_error: "SCANNED_PDF_UNSUPPORTED", content_md: null }));
+    renderDialog(summary({ parse_status: "failed", parse_error: "SCANNED_PDF_UNSUPPORTED" }));
+
+    expect(screen.getByText(/SCANNED_PDF_UNSUPPORTED/)).toBeTruthy();
+  });
+});

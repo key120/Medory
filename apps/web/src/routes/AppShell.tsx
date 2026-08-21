@@ -1,22 +1,44 @@
 import { useState } from "react";
 import { Outlet, useMatch, useNavigate, useParams } from "react-router-dom";
-import { PanelLeftClose, PanelLeft, Plus, LogOut } from "lucide-react";
+import { PanelLeftClose, PanelLeft, Plus, LogOut, Upload } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { useMe, useLogout } from "@/features/auth/useAuth";
 import { useMembers } from "@/features/members/useMembers";
 import { MemberTree } from "@/features/members/MemberTree";
 import { CollapsedMemberMenu } from "@/features/members/CollapsedMemberMenu";
 import { MemberFormDialog } from "@/features/members/MemberFormDialog";
 import { DeleteMemberDialog } from "@/features/members/DeleteMemberDialog";
+import { UploadProvider, useUpload } from "@/features/documents/UploadProvider";
 import { EmptyState } from "./EmptyState";
+
+/**
+ * 内容区顶部固定工具带。右侧只放「上传资料」——它打开 UploadProvider 里那唯一一个
+ * 上传对话框，不复制第二套队列状态。M3 的「新建会话」将来放在同一行左侧，
+ * 现在预留 gap 而不放 disabled 假按钮。
+ */
+function MemberToolbar() {
+  const upload = useUpload();
+  return (
+    <div className="flex h-16 shrink-0 items-center justify-end gap-3 border-b border-black/10 bg-canvas/80 px-8 backdrop-blur">
+      <Button size="sm" onClick={upload.openUploadDialog}>
+        <Upload className="mr-2 h-4 w-4" aria-hidden />
+        上传资料
+      </Button>
+    </div>
+  );
+}
 
 export function AppShell() {
   const { data: me } = useMe();
   const logout = useLogout();
   const { data: members = [], isLoading } = useMembers();
   const params = useParams();
-  const memberMatch = useMatch("/members/:memberId");
+  // end:false —— 深层路由（/members/:id/documents）也必须解析出 memberId，
+  // 否则内容区会退回「从左侧选择一个档案」。useParams 在本层已能拿到，
+  // 但保留这条兜底时必须同样匹配深层路径，不能留一条静默失效的分支。
+  const memberMatch = useMatch({ path: "/members/:memberId", end: false });
   const memberId = params.memberId ?? memberMatch?.params.memberId;
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
@@ -118,11 +140,17 @@ export function AppShell() {
       </aside>
 
       {/* 右栏：内容区 */}
-      <main className="flex-1 overflow-y-auto">
+      <main className="flex flex-1 flex-col overflow-hidden">
         {members.length === 0 && !isLoading ? (
           <EmptyState onCreate={() => setCreateOpen(true)} />
         ) : memberId ? (
-          <Outlet />
+          // key={memberId}：切换成员时重建上传队列，避免上一位成员的队列串味
+          <UploadProvider key={memberId} memberId={memberId}>
+            <MemberToolbar />
+            <div className="flex-1 overflow-y-auto">
+              <Outlet />
+            </div>
+          </UploadProvider>
         ) : (
           <div className="grid h-full place-items-center text-ink-soft">从左侧选择一个档案</div>
         )}

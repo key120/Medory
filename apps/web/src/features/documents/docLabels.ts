@@ -9,12 +9,25 @@ export function docTypeLabel(docType: DocType | null): string {
 }
 
 export const PARSE_STATUS_LABELS: Record<ParseStatus, string> = {
-  pending: "待处理",
+  pending: "等待解析",
   processing: "解析中",
   done: "已完成",
   partial: "部分完成",
   failed: "解析失败",
-  deleting: "删除中",
+  deleting: "正在删除",
+};
+
+/**
+ * 徽标配色。徽标固定高度（见 StatusBadge），避免「解析中」变「部分完成」时卡片跳动。
+ * 全部来自 DESIGN.md 的既有角色色，不引入新色。
+ */
+export const PARSE_STATUS_CLASSES: Record<ParseStatus, string> = {
+  pending: "bg-black/5 text-ink-soft",
+  processing: "bg-green-light text-house",
+  done: "bg-accent text-white",
+  partial: "bg-amber-100 text-amber-900",
+  failed: "bg-red-50 text-danger",
+  deleting: "bg-black/5 text-ink-soft",
 };
 
 export function parseStatusLabel(status: ParseStatus): string {

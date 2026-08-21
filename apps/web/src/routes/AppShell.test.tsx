@@ -1,5 +1,6 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { MemberSummary } from "@medory/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -131,16 +132,22 @@ function LayoutProbe() {
 }
 
 function renderShell(path = "/") {
+  // AppShell 现在在选中成员时挂载 UploadProvider（内部用 useUploadQueue → useQueryClient），
+  // 所以需要真实的 QueryClient；上传流程本身不在本文件触发。
+  const queryClient = new QueryClient();
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route element={<LayoutProbe />}>
-          <Route path="/" element={<AppShell />}>
-            <Route path="members/:memberId" element={<p>成员内容</p>} />
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route element={<LayoutProbe />}>
+            <Route path="/" element={<AppShell />}>
+              <Route path="members/:memberId" element={<p>成员内容</p>} />
+              <Route path="members/:memberId/documents" element={<p>资料内容</p>} />
+            </Route>
           </Route>
-        </Route>
-      </Routes>
-    </MemoryRouter>,
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 
@@ -221,5 +228,40 @@ describe("AppShell member management", () => {
     renderShell("/");
 
     expect(screen.getByRole("button", { name: "创建第一个档案" })).toBeTruthy();
+  });
+
+  it("renders the outlet on the nested documents route instead of the pick-a-member hint", () => {
+    // 深层路由（/members/:id/documents）必须仍被判定为「选中了成员」，
+    // 否则资料页会被替换成「从左侧选择一个档案」
+    renderShell("/members/member-a/documents");
+
+    expect(screen.getByText("资料内容")).toBeTruthy();
+    expect(screen.queryByText("从左侧选择一个档案")).toBeNull();
+  });
+
+  it("keeps the member marked active on the nested documents route", () => {
+    renderShell("/members/member-a/documents");
+
+    expect(screen.getByText("active:member-a")).toBeTruthy();
+  });
+
+  it("shows an upload action in the toolbar when a member is selected", () => {
+    renderShell("/members/member-a");
+
+    expect(screen.getByRole("button", { name: "上传资料" })).toBeTruthy();
+  });
+
+  it("does not show the toolbar without a selected member", () => {
+    renderShell("/");
+
+    expect(screen.queryByRole("button", { name: "上传资料" })).toBeNull();
+    expect(screen.getByText("从左侧选择一个档案")).toBeTruthy();
+  });
+
+  it("does not render a disabled placeholder for the M3 conversation action", () => {
+    renderShell("/members/member-a");
+
+    // 预留布局但不放假按钮
+    expect(screen.queryByRole("button", { name: /会话/ })).toBeNull();
   });
 });

@@ -179,4 +179,41 @@ describe("useUploadQueue", () => {
     expect(uploadFileMock).not.toHaveBeenCalled();
     expect(result.current.items).toHaveLength(0);
   });
+
+  it("retry 用原始 File 重新上传，并复用同一行", async () => {
+    uploadFileMock.mockRejectedValueOnce(new Error("R2_UPLOAD_403"));
+    const qc = new QueryClient();
+    const { result } = renderHook(() => useUploadQueue("member-1"), { wrapper: wrapper(qc) });
+
+    await act(async () => {
+      result.current.enqueue([fileOf("待重试.jpg")]);
+    });
+    await waitFor(() => expect(result.current.items[0].phase).toBe("error"));
+    const localId = result.current.items[0].localId;
+
+    uploadFileMock.mockResolvedValueOnce({ documentId: "doc-retry", duplicate: false, duplicateStatus: null });
+    await act(async () => {
+      result.current.retry(localId);
+    });
+    await waitFor(() => expect(result.current.items[0].phase).not.toBe("error"));
+
+    // 仍是同一行（不新增），且用的是原 File
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.items[0].localId).toBe(localId);
+    expect(result.current.items[0].documentId).toBe("doc-retry");
+    expect(result.current.items[0].error).toBeNull();
+    expect(uploadFileMock).toHaveBeenCalledTimes(2);
+    expect((uploadFileMock.mock.calls[1][1] as File).name).toBe("待重试.jpg");
+  });
+
+  it("retry 未知 localId 时安全无操作", async () => {
+    const qc = new QueryClient();
+    const { result } = renderHook(() => useUploadQueue("member-1"), { wrapper: wrapper(qc) });
+
+    await act(async () => {
+      result.current.retry("不存在");
+    });
+
+    expect(uploadFileMock).not.toHaveBeenCalled();
+  });
 });

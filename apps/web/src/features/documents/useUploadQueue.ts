@@ -26,6 +26,8 @@ export function useUploadQueue(memberId: string | undefined) {
   const qc = useQueryClient();
   const [items, setItems] = useState<UploadQueueItem[]>([]);
   const [activeCount, setActiveCount] = useState(0);
+  // localId → 原始 File：重试要复用同一份字节，不能要求用户重新选文件
+  const filesRef = useRef(new Map<string, File>());
 
   // 组件卸载后禁止 setState：上传是长任务，用户很可能在中途切走
   const mounted = useRef(true);
@@ -41,12 +43,36 @@ export function useUploadQueue(memberId: string | undefined) {
     setItems((current) => current.map((item) => (item.localId === localId ? { ...item, ...patch } : item)));
   }, []);
 
+  /** 跑单个任务：阶段推进 → 失败兜底 → 结束时失效查询并释放并发槽。 */
+  const runTask = useCallback(
+    async (task: QueueTask, currentMemberId: string) => {
+      try {
+        const result = await uploadFile(currentMemberId, task.file, (phase, percent) =>
+          patchItem(task.localId, { phase, percent })
+        );
+        patchItem(task.localId, { documentId: result.documentId, error: null });
+      } catch (error) {
+        patchItem(task.localId, {
+          phase: "error",
+          error: error instanceof Error ? error.message : "UPLOAD_FAILED",
+        });
+      } finally {
+        // 成功与失败都失效：失败也可能已在服务端留下 pending/failed 行，列表要能看到
+        await invalidateDocumentQueries(qc, currentMemberId);
+        if (mounted.current) setActiveCount((count) => count - 1);
+      }
+    },
+    [patchItem, qc]
+  );
+
   const enqueue = useCallback(
     (files: File[]) => {
       if (!memberId || files.length === 0) return;
       if (files.length > MAX_FILES_PER_BATCH) throw new Error("TOO_MANY_FILES");
 
       const tasks: QueueTask[] = files.map((file) => ({ localId: crypto.randomUUID(), file }));
+      for (const task of tasks) filesRef.current.set(task.localId, task.file);
+
       setItems((current) => [
         ...current,
         ...tasks.map((task) => ({
@@ -66,29 +92,31 @@ export function useUploadQueue(memberId: string | undefined) {
         for (;;) {
           const index = cursor++;
           if (index >= tasks.length) return;
-          const task = tasks[index];
-          try {
-            const result = await uploadFile(memberId, task.file, (phase, percent) =>
-              patchItem(task.localId, { phase, percent })
-            );
-            patchItem(task.localId, { documentId: result.documentId, error: null });
-          } catch (error) {
-            patchItem(task.localId, {
-              phase: "error",
-              error: error instanceof Error ? error.message : "UPLOAD_FAILED",
-            });
-          } finally {
-            // 成功与失败都失效：失败也可能已在服务端留下 pending/failed 行，列表要能看到
-            await invalidateDocumentQueries(qc, memberId);
-            if (mounted.current) setActiveCount((count) => count - 1);
-          }
+          await runTask(tasks[index], memberId);
         }
       };
 
       void Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT, tasks.length) }, runner));
     },
-    [memberId, patchItem, qc]
+    [memberId, runTask]
   );
 
-  return { enqueue, items, isUploading: activeCount > 0 };
+  /**
+   * 重试单个失败行：复用原 File 与同一 localId（不新增行）。presign 会命中既有
+   * pending 行并重新签名，因此不会产生重复文档。
+   */
+  const retry = useCallback(
+    (localId: string) => {
+      if (!memberId) return;
+      const file = filesRef.current.get(localId);
+      if (!file) return;
+
+      patchItem(localId, { phase: "preparing", percent: 0, error: null, documentId: null });
+      setActiveCount((count) => count + 1);
+      void runTask({ localId, file }, memberId);
+    },
+    [memberId, patchItem, runTask]
+  );
+
+  return { enqueue, retry, items, isUploading: activeCount > 0 };
 }
