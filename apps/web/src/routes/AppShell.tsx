@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Outlet, useMatch, useNavigate, useParams } from "react-router-dom";
 import { PanelLeftClose, PanelLeft, Plus, LogOut, Upload } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
@@ -41,7 +41,18 @@ export function AppShell() {
   const memberMatch = useMatch({ path: "/members/:memberId", end: false });
   const memberId = params.memberId ?? memberMatch?.params.memberId;
   const navigate = useNavigate();
-  const [collapsed, setCollapsed] = useState(false);
+  // 窄屏（<md 768px）默认收起：固定 w-64 的侧栏在手机上会把内容挤到 ~130px，
+  // 状态徽章溢出卡片、标题逐字换行。收起为 w-14 图标栏后内容区可用，
+  // 且折叠态「打开档案菜单」弹层仍可进入任一成员的健康资料。
+  const [collapsed, setCollapsed] = useState(() => typeof window !== "undefined" && window.innerWidth < 768);
+  // 旋转/缩放进入窄屏时自动收起；不在变宽时强制展开，尊重用户在桌面的手动选择。
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth < 768) setCollapsed(true);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [createOpen, setCreateOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<MemberSummary | null>(null);
   const [deletingMember, setDeletingMember] = useState<MemberSummary | null>(null);

@@ -166,6 +166,22 @@ describe("useParseEvents", () => {
     expect(sources).toHaveLength(1);
   });
 
+  it("状态事件失效该文档详情，但不失效成员列表（避免连接瞬间按文档数刷 /api/members）", async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(["documents", "member-1"], [summary("doc-1", "processing")]);
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    renderHook(() => useParseEvents("member-1", [summary("doc-1", "processing")]), { wrapper: wrapper(qc) });
+    await waitFor(() => expect(sources).toHaveLength(1));
+
+    sources[0].emit("document-status", JSON.stringify(payload()));
+
+    const keys = invalidateSpy.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey));
+    // 详情失效保留：事件不含 content_md/facts，打开预览需重取
+    expect(keys.some((key) => key?.includes("doc-1"))).toBe(true);
+    // 成员列表不因解析状态变化而失效：document_count 统计所有状态，计数不变
+    expect(keys.some((key) => key === JSON.stringify(["members"]))).toBe(false);
+  });
+
   it("畸形事件载荷不抛错、不破坏缓存", async () => {
     const qc = new QueryClient();
     qc.setQueryData(["documents", "member-1"], [summary("doc-1", "processing")]);

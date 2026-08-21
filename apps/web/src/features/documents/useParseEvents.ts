@@ -45,9 +45,13 @@ export function useParseEvents(memberId: string | undefined, documents: Document
             : doc
         )
       );
-      // 详情与成员列表交给重取（详情含 content_md/facts，事件里没有）
+      // 详情含 content_md/facts（事件里没有），交给重取；exact 命中该文档详情，
+      // 且仅当详情查询处于活跃（预览已打开）时才真正发请求，否则只标脏无网络开销。
       void qc.invalidateQueries({ queryKey: documentQueryKey(memberId, payload.document_id), exact: true });
-      void qc.invalidateQueries({ queryKey: ["members"] });
+      // 不失效成员列表：document_count 统计所有状态的文档行，解析状态变化不改变计数
+      // （计数只随上传/删除变化，两条路径已各自失效 members）。连接瞬间 SSE 会把当前
+      // 全部文档逐条回放为 document-status，若在此失效 members 会产生随文档数线性的
+      // /api/members 突发（sidebar 的 members 查询是活跃的，每次失效都真的重取）。
     };
 
     source.addEventListener("document-status", onStatus);

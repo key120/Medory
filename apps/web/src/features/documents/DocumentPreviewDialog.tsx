@@ -80,8 +80,9 @@ export function DocumentPreviewDialog({
             )}
           </div>
 
-          {/* 右：元数据 + 全文 + 操作 */}
-          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto border-t border-black/10 p-6 md:border-l md:border-t-0">
+          {/* 右：元数据 + 全文 + 操作。窄屏由外层 grid 单一滚动，避免嵌套滚动 +
+              mt-auto 把操作行压到内容上；桌面才让本栏独立滚动。 */}
+          <div className="flex min-h-0 flex-col gap-4 border-t border-black/10 p-6 md:overflow-y-auto md:border-l md:border-t-0">
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
               <Meta label="类型" value={docTypeLabel(detail?.doc_type ?? document.doc_type)} />
               <Meta label="就诊日期" value={detail?.doc_date ?? document.doc_date ?? "—"} />
@@ -112,7 +113,9 @@ export function DocumentPreviewDialog({
             )}
 
             {detail?.content_md && (
-              <div className="min-h-0">
+              // 不加 min-h-0：否则窄屏 flex-col 里本块会被压缩、正文 whitespace-pre-wrap
+              // 以 overflow visible 溢出压到下方操作行；让它取自然高度，由外层 grid 统一滚动。
+              <div>
                 <h3 className="text-sm font-semibold text-ink">全文</h3>
                 {/* M2 先用纯文本 whitespace-pre-wrap；M3 接正式 Markdown renderer */}
                 <p className="mt-1 whitespace-pre-wrap break-words text-sm text-ink-soft">{detail.content_md}</p>
@@ -128,7 +131,8 @@ export function DocumentPreviewDialog({
 
             {error && <p className="text-sm text-danger">{error}</p>}
 
-            <div className="mt-auto flex flex-wrap items-center gap-2 pt-2">
+            {/* 桌面才用 mt-auto 把操作行顶到本栏底部；窄屏自然流在内容之后避免重叠 */}
+            <div className="flex flex-wrap items-center gap-2 pt-2 md:mt-auto">
               {canReparse && (
                 <Button variant="outline" onClick={handleReparse} disabled={reparse.isPending}>
                   <RotateCcw className="mr-2 h-4 w-4" aria-hidden />
