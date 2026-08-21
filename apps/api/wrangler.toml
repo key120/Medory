@@ -52,6 +52,8 @@ binding = "AI"
 remote = true
 
 [vars]
+# 运行环境：SSE 的 once=1 单次快照仅在 "test" 生效，生产必须是 production
+ENVIRONMENT = "production"
 # Account ID / Gateway 已回填为真实值（Account 6d91883f…；AI Gateway 名 medory，需 Task 7 前在 Dashboard 建好）
 CHAT_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/6d91883f86c7acfaabcb1890b73e3d8d/medory/compat"
 VISION_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/6d91883f86c7acfaabcb1890b73e3d8d/medory/compat"

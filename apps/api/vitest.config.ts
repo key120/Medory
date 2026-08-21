@@ -22,6 +22,8 @@ export default defineWorkersConfig({
           bindings: {
             TEST_MIGRATIONS: migrations,
             JWT_SECRET: "test-secret-please-change",
+            // 使 SSE 的 once=1 单次快照生效（生产为 "production"，该开关无效）
+            ENVIRONMENT: "test",
             // presign 用的假凭证：签名是纯 WebCrypto，离线可算
             R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
             R2_BUCKET_NAME: "medory-files",

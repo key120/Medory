@@ -4,6 +4,7 @@ import { health } from "./routes/health";
 import { auth } from "./routes/auth";
 import { members } from "./routes/members";
 import { documents } from "./routes/documents";
+import { documentEvents } from "./routes/document-events";
 import { requireAuth } from "./middleware/require-auth";
 import { handleParseQueue } from "./queue";
 
@@ -23,6 +24,8 @@ app.route("/api/members", members);
 // 文档子应用挂在成员之下：requireAuth（上面的 /api/members/* 已覆盖）→
 // documents 各路由首层 requireMemberAccess → 需要 :docId 的再叠加 requireDocumentAccess。
 // 路径均相对成员（/presign、/、/:docId/complete 等），memberId 由挂载前缀注入。
+// SSE 必须先注册：否则 /events 会被 documents 的 /:docId 通配详情路由吞掉（docId="events" → 404）。
+app.route("/api/members/:memberId/documents", documentEvents);
 app.route("/api/members/:memberId/documents", documents);
 
 // 同一个 Worker 既是 HTTP 入口也是 Queue consumer。app.fetch 本身即合法 handler，

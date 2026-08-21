@@ -18,6 +18,12 @@ export interface Env {
 
   JWT_SECRET: string;
 
+  /**
+   * 运行环境。SSE 的 `once=1` 单次快照开关只在 "test" 下生效——不以 query 自身作为
+   * 测试开关，防生产用户绕过流式行为。
+   */
+  ENVIRONMENT: "test" | "development" | "production";
+
   // R2 S3 API（presign 专用；R2 binding 本身无法签发 presigned URL）
   R2_ACCOUNT_ID: string;
   R2_BUCKET_NAME: string;
