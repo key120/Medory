@@ -1,34 +1,20 @@
 import { useEffect, useState } from "react";
 import { Outlet, useMatch, useNavigate, useParams } from "react-router-dom";
-import { PanelLeftClose, PanelLeft, Plus, LogOut, Upload } from "lucide-react";
+import { PanelLeftClose, PanelLeft, Plus, LogOut } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
 import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
 import { useMe, useLogout } from "@/features/auth/useAuth";
 import { useMembers } from "@/features/members/useMembers";
 import { MemberTree } from "@/features/members/MemberTree";
 import { CollapsedMemberMenu } from "@/features/members/CollapsedMemberMenu";
 import { MemberFormDialog } from "@/features/members/MemberFormDialog";
 import { DeleteMemberDialog } from "@/features/members/DeleteMemberDialog";
-import { UploadProvider, useUpload } from "@/features/documents/UploadProvider";
+import { UploadProvider } from "@/features/documents/UploadProvider";
 import { EmptyState } from "./EmptyState";
 
-/**
- * 内容区顶部固定工具带。右侧只放「上传资料」——它打开 UploadProvider 里那唯一一个
- * 上传对话框，不复制第二套队列状态。M3 的「新建会话」将来放在同一行左侧，
- * 现在预留 gap 而不放 disabled 假按钮。
- */
-function MemberToolbar() {
-  const upload = useUpload();
-  return (
-    <div className="flex h-16 shrink-0 items-center justify-end gap-3 border-b border-black/10 bg-canvas/80 px-8 backdrop-blur">
-      <Button size="sm" onClick={upload.openUploadDialog}>
-        <Upload className="mr-2 h-4 w-4" aria-hidden />
-        上传资料
-      </Button>
-    </div>
-  );
-}
+// 内容区不再有顶部工具带：上传入口由各视图自己就近提供（成员页「最近资料」行、
+// 资料页标题行、空列表时的 Dropzone），全部复用 UploadProvider 里那唯一一个对话框。
+// M3 的「新建会话」按同样方式就近放置，不为它保留一条空工具带。
 
 export function AppShell() {
   const { data: me } = useMe();
@@ -36,7 +22,7 @@ export function AppShell() {
   const { data: members = [], isLoading } = useMembers();
   const params = useParams();
   // end:false —— 深层路由（/members/:id/documents）也必须解析出 memberId，
-  // 否则内容区会退回「从左侧选择一个档案」。useParams 在本层已能拿到，
+  // 否则内容区会被判定为「没选中成员」而换成过渡占位。useParams 在本层已能拿到，
   // 但保留这条兜底时必须同样匹配深层路径，不能留一条静默失效的分支。
   const memberMatch = useMatch({ path: "/members/:memberId", end: false });
   const memberId = params.memberId ?? memberMatch?.params.memberId;
@@ -53,6 +39,17 @@ export function AppShell() {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  // 已有档案但 URL 没落到任何成员时（重新登录后进 /、删掉当前成员后退回 /），
+  // 自动选中列表第一个。firstMemberId 取自渲染侧栏的同一份 members，
+  // 所以「第一个」与用户看到的第一行一致。replace 避免在历史里堆一层空白 /，
+  // 否则按返回会被弹回空页再被重定向。
+  const firstMemberId = members[0]?.id;
+  useEffect(() => {
+    if (memberId || isLoading || !firstMemberId) return;
+    navigate(`/members/${firstMemberId}`, { replace: true });
+  }, [memberId, isLoading, firstMemberId, navigate]);
+
   const [createOpen, setCreateOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<MemberSummary | null>(null);
   const [deletingMember, setDeletingMember] = useState<MemberSummary | null>(null);
@@ -63,11 +60,14 @@ export function AppShell() {
   }
 
   return (
-    <div className="flex min-h-screen bg-canvas">
+    // h-dvh + overflow-hidden：整页不再由 body 滚动，左右两栏各自持有滚动条，
+    // 右侧内容滚动时左侧目录保持不动。dvh 而非 vh，避免移动端浏览器工具栏
+    // 收起/展开时底部（退出登录一行）被顶出可视区且无法滚到。
+    <div className="flex h-dvh overflow-hidden bg-canvas">
       {/* 左栏：House Green 深色带，可收起 */}
       <aside
         className={cn(
-          "flex flex-col bg-house text-white transition-all duration-200",
+          "flex shrink-0 flex-col bg-house text-white transition-all duration-200",
           collapsed ? "w-14" : "w-64",
         )}
       >
@@ -121,7 +121,7 @@ export function AppShell() {
                 <Plus className="h-4 w-4" /> 新建档案
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto px-2">
+            <div className="min-h-0 flex-1 overflow-y-auto px-2">
               {isLoading ? (
                 <p className="px-3 py-2 text-sm text-white/50">加载中…</p>
               ) : (
@@ -137,7 +137,7 @@ export function AppShell() {
         )}
 
         {!collapsed && (
-          <div className="border-t border-white/10 px-3 py-3">
+          <div className="shrink-0 border-t border-white/10 px-3 py-3">
             <div className="mb-2 truncate text-xs text-white/60">{me?.user.email}</div>
             <button
               type="button"
@@ -150,20 +150,23 @@ export function AppShell() {
         )}
       </aside>
 
-      {/* 右栏：内容区 */}
-      <main className="flex flex-1 flex-col overflow-hidden">
+      {/* 右栏：内容区，自己持有唯一的纵向滚动条 */}
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {members.length === 0 && !isLoading ? (
-          <EmptyState onCreate={() => setCreateOpen(true)} />
+          // 空态也放进滚动容器：矮视口下「创建第一个档案」按钮不能被 overflow-hidden 裁掉
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <EmptyState onCreate={() => setCreateOpen(true)} />
+          </div>
         ) : memberId ? (
           // key={memberId}：切换成员时重建上传队列，避免上一位成员的队列串味
           <UploadProvider key={memberId} memberId={memberId}>
-            <MemberToolbar />
-            <div className="flex-1 overflow-y-auto">
+            <div className="min-h-0 flex-1 overflow-y-auto">
               <Outlet />
             </div>
           </UploadProvider>
         ) : (
-          <div className="grid h-full place-items-center text-ink-soft">从左侧选择一个档案</div>
+          // 有档案却没选中只是过渡态：members 还在加载，或上面的自动选中还没生效
+          <div className="grid h-full place-items-center text-ink-soft">加载中…</div>
         )}
       </main>
 
