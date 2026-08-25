@@ -208,6 +208,105 @@ describe("handleParseBatch / processDocument", () => {
     expect(result.retryMessages).toEqual([]);
   });
 
+  it("解析失败只记录稳定错误码和文档元数据，不记录模型响应", async () => {
+    await seedProcessing();
+    const diagnostics: unknown[] = [];
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(new Error("LLM_HTTP_401"), new Error("LLM_HTTP_401"));
+    const deps = createDeps({ provider, logger: (entry) => diagnostics.push(entry) });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 3)]);
+    const ctx = createExecutionContext();
+
+    await handleParseBatch(batch, deps, ctx);
+
+    expect(diagnostics).toEqual([{
+      document_id: DOC,
+      member_id: MEMBER,
+      mime_type: "image/jpeg",
+      parse_generation: 1,
+      stage: "transcription",
+      error_code: "LLM_HTTP_401",
+      attempt: 3,
+    }]);
+    expect(JSON.stringify(diagnostics)).not.toContain("secret response body");
+  });
+
+  it("PDF 抽取异常记录 pdf-extract 阶段的稳定错误码", async () => {
+    await seedProcessing({ mime: "application/pdf", bytes: new TextEncoder().encode("not a PDF") });
+    const diagnostics: unknown[] = [];
+    const deps = createDeps({ logger: (entry) => diagnostics.push(entry) });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 3)]);
+
+    await handleParseBatch(batch, deps, createExecutionContext());
+
+    expect(diagnostics).toEqual([expect.objectContaining({
+      stage: "pdf-extract",
+      error_code: "PDF_EXTRACT_FAILED",
+      attempt: 3,
+    })]);
+  });
+
+  it("索引异常记录 index 阶段的稳定错误码", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(validEnvelope);
+    const index = createFakeVectorIndex();
+    index.upsert = async () => { throw new Error("provider response contains private data"); };
+    const diagnostics: unknown[] = [];
+    const deps = createDeps({ provider, index, logger: (entry) => diagnostics.push(entry) });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 3)]);
+
+    await handleParseBatch(batch, deps, createExecutionContext());
+
+    expect(diagnostics).toEqual([expect.objectContaining({
+      stage: "index-vector-upsert",
+      error_code: "INDEX_VECTOR_UPSERT_FAILED",
+      attempt: 3,
+    })]);
+    expect(JSON.stringify(diagnostics)).not.toContain("private data");
+  });
+
+  it("embedding HTTP 错误记录 index-embed 阶段和稳定状态码", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(validEnvelope);
+    provider.embed = async () => { throw new Error("LLM_HTTP_400"); };
+    const diagnostics: unknown[] = [];
+    const deps = createDeps({ provider, logger: (entry) => diagnostics.push(entry) });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 3)]);
+
+    await handleParseBatch(batch, deps, createExecutionContext());
+
+    expect(diagnostics).toEqual([expect.objectContaining({
+      stage: "index-embed",
+      error_code: "LLM_HTTP_400",
+      attempt: 3,
+    })]);
+  });
+
+  it("旧向量删除异常记录 index-delete 阶段", async () => {
+    await seedProcessing();
+    await env.DB.prepare(
+      "INSERT INTO chunks (id, document_id, member_id, seq, text, char_start, char_end) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).bind("doc-1:0", DOC, MEMBER, 0, "旧内容", 0, 3).run();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(validEnvelope);
+    const index = createFakeVectorIndex();
+    index.deleteByIds = async () => { throw new Error("delete response contains private data"); };
+    const diagnostics: unknown[] = [];
+    const deps = createDeps({ provider, index, logger: (entry) => diagnostics.push(entry) });
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 3)]);
+
+    await handleParseBatch(batch, deps, createExecutionContext());
+
+    expect(diagnostics).toEqual([expect.objectContaining({
+      stage: "index-delete",
+      error_code: "INDEX_DELETE_FAILED",
+      attempt: 3,
+    })]);
+    expect(JSON.stringify(diagnostics)).not.toContain("private data");
+  });
+
   it("旧 generation 消息只抛 STALE，不访问 R2 或模型", async () => {
     await seedProcessing({ generation: 2 });
     const provider = new FakeLLMProvider();

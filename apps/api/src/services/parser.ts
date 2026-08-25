@@ -18,10 +18,24 @@ import type { LLMMessage, LLMProvider } from "./llm/types";
 // 从 shared 的受理清单派生，避免第二份 MIME 副本随时间漂移
 const IMAGE_MIME_TYPES = new Set<string>(ACCEPTED_MIME_TYPES.filter((mime) => mime.startsWith("image/")));
 
+export type ParseStage =
+  | "pdf-extract"
+  | "transcription"
+  | "index"
+  | "index-read"
+  | "index-delete"
+  | "index-embed"
+  | "index-db-batch"
+  | "index-vector-upsert"
+  | "finalize"
+  | "unknown";
+
 export class ParseError extends Error {
   constructor(
     public readonly code: string,
-    message: string
+    message: string,
+    public readonly diagnosticCode?: string,
+    public readonly stage: ParseStage = "unknown",
   ) {
     super(message);
     this.name = "ParseError";
@@ -87,6 +101,12 @@ function safeJsonParse(raw: string): unknown {
   return JSON.parse(raw) as unknown;
 }
 
+function diagnosticCode(error: unknown): string | undefined {
+  const message = error instanceof Error ? error.message : "";
+  if (/^LLM_HTTP_[0-9]{3}$/.test(message) || message === "LLM_RESPONSE_INVALID") return message;
+  return undefined;
+}
+
 function structureMessages(docType: DocType, content: string, hint?: RetryHint): LLMMessage[] {
   const system = buildStructurePrompt(docType);
   let retry = "";
@@ -111,6 +131,7 @@ function pdfEnvelopeMessages(content: string): LLMMessage[] {
 
 async function transcribeImage(provider: LLMProvider, input: ParseInput): Promise<TranscribeResult> {
   let failure = "TRANSCRIPTION_FAILED";
+  let diagnostic: string | undefined;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const raw = await provider.vision({
@@ -123,10 +144,14 @@ async function transcribeImage(provider: LLMProvider, input: ParseInput): Promis
       failure = `TRANSCRIPTION_SCHEMA_INVALID(${issuePathSummary(parsed.error.issues)})`;
     } catch (error) {
       // 只记失败性质，绝不把模型输出（可能含姓名等原文片段）写进 message
+      diagnostic = diagnosticCode(error);
       failure = error instanceof SyntaxError ? "TRANSCRIPTION_JSON_INVALID" : "TRANSCRIPTION_CALL_FAILED";
     }
   }
-  throw new ParseError("TRANSCRIPTION_FAILED", failure);
+  // diagnosticCode 优先用下游 HTTP 码；无 HTTP 码时回落到安全的失败子类型
+  // （TRANSCRIPTION_JSON_INVALID / SCHEMA_INVALID(字段路径) / CALL_FAILED），
+  // 供 Queue 诊断日志区分「非 JSON / schema 不符 / 调用异常」，均不含模型输出。
+  throw new ParseError("TRANSCRIPTION_FAILED", failure, diagnostic ?? failure, "transcription");
 }
 
 /**
@@ -137,6 +162,7 @@ async function transcribeImage(provider: LLMProvider, input: ParseInput): Promis
 async function transcribePdf(provider: LLMProvider, extractedText: string): Promise<TranscribeResult> {
   const messages = pdfEnvelopeMessages(extractedText);
   let failure = "TRANSCRIPTION_FAILED";
+  let diagnostic: string | undefined;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const raw = await provider.chat(messages, { responseFormat: "json_object", temperature: 0 });
@@ -144,10 +170,14 @@ async function transcribePdf(provider: LLMProvider, extractedText: string): Prom
       if (parsed.success) return { ...parsed.data, content_md: extractedText };
       failure = `TRANSCRIPTION_SCHEMA_INVALID(${issuePathSummary(parsed.error.issues)})`;
     } catch (error) {
+      diagnostic = diagnosticCode(error);
       failure = error instanceof SyntaxError ? "TRANSCRIPTION_JSON_INVALID" : "TRANSCRIPTION_CALL_FAILED";
     }
   }
-  throw new ParseError("TRANSCRIPTION_FAILED", failure);
+  // diagnosticCode 优先用下游 HTTP 码；无 HTTP 码时回落到安全的失败子类型
+  // （TRANSCRIPTION_JSON_INVALID / SCHEMA_INVALID(字段路径) / CALL_FAILED），
+  // 供 Queue 诊断日志区分「非 JSON / schema 不符 / 调用异常」，均不含模型输出。
+  throw new ParseError("TRANSCRIPTION_FAILED", failure, diagnostic ?? failure, "transcription");
 }
 
 async function structureDocument(

@@ -1,7 +1,7 @@
 import type { DocType } from "@medory/shared";
 import { chunkMarkdown, type ChunkContext } from "./chunking";
 import type { LLMProvider } from "./llm/types";
-import type { ProcessedFact } from "./parser";
+import { ParseError, type ProcessedFact } from "./parser";
 import type { StoredVector, VectorIndex } from "./vector-index";
 
 // 每次 embedding 最多 100 条；Vectorize upsert/delete 每批最多 1000。
@@ -49,16 +49,25 @@ export async function indexParsedDocument(
   const { documentId, memberId } = input;
 
   // 1) 读旧 chunk id（同时是待删向量 id）。
-  const oldRows = await db
-    .prepare("SELECT id FROM chunks WHERE document_id = ? AND member_id = ?")
-    .bind(documentId, memberId)
-    .all<{ id: string }>();
+  let oldRows: { results: Array<{ id: string }> };
+  try {
+    oldRows = await db
+      .prepare("SELECT id FROM chunks WHERE document_id = ? AND member_id = ?")
+      .bind(documentId, memberId)
+      .all<{ id: string }>();
+  } catch (_error) {
+    throw new ParseError("INDEX_READ_FAILED", "读取旧索引失败", undefined, "index-read");
+  }
   const oldIds = oldRows.results.map((r) => r.id);
 
   // 2) 先删旧向量（每批 ≤1000）。全部成功后才触碰 D1；此步失败即抛出，D1 旧行
   //    原样保留，下一次重试再次 deleteByIds 幂等，不会失去清理清单。
   for (const group of batches(oldIds, VECTOR_MUTATION_BATCH)) {
-    await index.deleteByIds(group);
+    try {
+      await index.deleteByIds(group);
+    } catch (_error) {
+      throw new ParseError("INDEX_DELETE_FAILED", "VECTOR_DELETE_FAILED: 删除旧向量失败", undefined, "index-delete");
+    }
   }
 
   // 3) 分块 + embedding，全部在内存组装；embedding 失败时绝不改 D1。
@@ -73,8 +82,15 @@ export async function indexParsedDocument(
 
   const vectors: StoredVector[] = [];
   for (const group of batches(drafts, EMBED_BATCH)) {
-    const embeddings = await provider.embed(group.map((draft) => draft.text));
-    if (embeddings.length !== group.length) throw new Error("EMBEDDING_COUNT_MISMATCH");
+    let embeddings: number[][];
+    try {
+      embeddings = await provider.embed(group.map((draft) => draft.text));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const code = /^LLM_HTTP_[0-9]{3}$/.test(message) || message === "LLM_RESPONSE_INVALID" ? message : "EMBEDDING_FAILED";
+      throw new ParseError(code, "embedding 调用失败", undefined, "index-embed");
+    }
+    if (embeddings.length !== group.length) throw new ParseError("EMBEDDING_COUNT_MISMATCH", "embedding 数量不匹配", undefined, "index-embed");
     group.forEach((draft, i) => {
       vectors.push({
         id: `${documentId}:${draft.seq}`,
@@ -89,7 +105,7 @@ export async function indexParsedDocument(
   if (vectors.length > 0) {
     const dimension = vectors[0].values.length;
     if (dimension === 0 || vectors.some((vector) => vector.values.length !== dimension)) {
-      throw new Error("EMBEDDING_DIMENSION_MISMATCH");
+      throw new ParseError("EMBEDDING_DIMENSION_MISMATCH", "EMBEDDING_DIMENSION_MISMATCH: embedding 维度不匹配", undefined, "index-embed");
     }
   }
 
@@ -138,12 +154,20 @@ export async function indexParsedDocument(
         )
     );
   }
-  await db.batch(statements);
+  try {
+    await db.batch(statements);
+  } catch (_error) {
+    throw new ParseError("INDEX_DB_BATCH_FAILED", "写入文档索引失败", undefined, "index-db-batch");
+  }
 
   // 6) D1 成功后再 upsert 向量（每批 ≤1000）。此步失败即抛出让 Queue 重试；确定性 id
   //    使重试幂等，且此时状态不写 done。
   for (const group of batches(vectors, VECTOR_MUTATION_BATCH)) {
-    await index.upsert(group);
+    try {
+      await index.upsert(group);
+    } catch (_error) {
+      throw new ParseError("INDEX_VECTOR_UPSERT_FAILED", "VECTOR_UPSERT_FAILED: 写入向量索引失败", undefined, "index-vector-upsert");
+    }
   }
 
   return { chunkCount: drafts.length };

@@ -3,17 +3,29 @@ import type { LLMProvider } from "./services/llm/types";
 import type { VectorIndex } from "./services/vector-index";
 import { createLLMProvider } from "./services/llm/config";
 import { extractPdfText } from "./services/pdf";
-import { ParseError, parseDocument, type ParseInput } from "./services/parser";
+import { ParseError, parseDocument, type ParseInput, type ParseStage } from "./services/parser";
 import { indexParsedDocument } from "./services/indexer";
 
 const VECTOR_MUTATION_BATCH = 1000;
 const MAX_ATTEMPTS = 3;
+
+export interface QueueDiagnostic {
+  document_id: string;
+  member_id: string;
+  mime_type: string;
+  parse_generation: number;
+  error_code: string;
+  stage: ParseStage;
+  attempt: number;
+}
 
 export interface QueueDeps {
   db: D1Database;
   bucket: R2Bucket;
   index: VectorIndex;
   provider: LLMProvider;
+  /** 仅接收稳定错误码和文档元数据；不得记录原始异常、模型响应或文档内容。 */
+  logger?: (entry: QueueDiagnostic) => void;
   /** 测试注入点：在 indexer 完成、finalize CAS 之前触发，用于驱动删除竞态补偿路径。 */
   onBeforeFinalize?: () => Promise<void>;
 }
@@ -99,13 +111,17 @@ export async function processDocument(deps: QueueDeps, message: ParseMessage): P
   // 4) 解析：图片直接 vision；PDF 抽文本层，不足则 parseDocument 抛 SCANNED_PDF_UNSUPPORTED。
   const input: ParseInput = { bytes, mimeType: doc.mime_type };
   if (doc.mime_type === "application/pdf") {
-    const extracted = await extractPdfText(bytes);
-    input.extractedPdfText = extracted.sufficient ? extracted.content : null;
+    try {
+      const extracted = await extractPdfText(bytes);
+      input.extractedPdfText = extracted.sufficient ? extracted.content : null;
+    } catch (_error) {
+      throw new ParseError("PDF_EXTRACT_FAILED", "PDF 文本抽取失败", undefined, "pdf-extract");
+    }
   }
   const parsed = await parseDocument(provider, input);
 
   // 5) 索引：done 与 partial 都索引全文（content_md 是检索最终兜底）。
-  const { chunkCount } = await indexParsedDocument(
+  const { chunkCount } = await indexWithDiagnostics(
     { db, index, provider },
     {
       documentId: message.document_id,
@@ -161,6 +177,44 @@ function errorCode(error: unknown): string {
   return error instanceof ParseError ? error.code : "PARSE_UNEXPECTED_ERROR";
 }
 
+function diagnosticCode(error: unknown): string {
+  if (error instanceof ParseError && error.diagnosticCode) return error.diagnosticCode;
+  return errorCode(error);
+}
+
+async function readDiagnosticMimeType(db: D1Database, message: ParseMessage): Promise<string> {
+  const row = await db
+    .prepare("SELECT mime_type FROM documents WHERE id = ? AND member_id = ? AND user_id = ?")
+    .bind(message.document_id, message.member_id, message.user_id)
+    .first<{ mime_type: string }>();
+  return row?.mime_type ?? "unknown";
+}
+
+async function indexWithDiagnostics(
+  deps: Pick<QueueDeps, "db" | "index" | "provider">,
+  input: Parameters<typeof indexParsedDocument>[1],
+): Promise<{ chunkCount: number }> {
+  try {
+    return await indexParsedDocument(deps, input);
+  } catch (error) {
+    if (error instanceof ParseError) throw error;
+    throw new ParseError("INDEX_FAILED", "INDEX_FAILED", undefined, "index");
+  }
+}
+
+async function logDiagnostic(deps: QueueDeps, message: ParseMessage, error: unknown, attempt: number): Promise<void> {
+  if (!deps.logger) return;
+  deps.logger({
+    document_id: message.document_id,
+    member_id: message.member_id,
+    mime_type: await readDiagnosticMimeType(deps.db, message),
+    parse_generation: message.parse_generation,
+    stage: error instanceof ParseError ? error.stage : "unknown",
+    error_code: diagnosticCode(error),
+    attempt,
+  });
+}
+
 async function markFailed(db: D1Database, message: ParseMessage, error: unknown): Promise<void> {
   await db
     .prepare(
@@ -204,10 +258,14 @@ export async function handleParseBatch(
         code === "STALE_QUEUE_MESSAGE" || code === "DUPLICATE_QUEUE_DELIVERY" || code === "CROSS_MEMBER_MESSAGE";
       const terminal = noStateWrite || code === "SCANNED_PDF_UNSUPPORTED";
       if (terminal || message.attempts >= MAX_ATTEMPTS) {
-        if (!noStateWrite) await markFailed(deps.db, message.body, error);
+        if (!noStateWrite) {
+          await markFailed(deps.db, message.body, error);
+          await logDiagnostic(deps, message.body, error, message.attempts);
+        }
         message.ack();
       } else {
         await markForRetry(deps.db, message.body, error);
+        await logDiagnostic(deps, message.body, error, message.attempts);
         message.retry({ delaySeconds: Math.min(60, 2 ** message.attempts) });
       }
     }
@@ -225,6 +283,7 @@ export function handleParseQueue(
     bucket: env.BUCKET,
     index: env.VECTORIZE as unknown as VectorIndex,
     provider: createLLMProvider(env),
+    logger: (entry) => console.warn("medory-parse diagnostic", entry),
   };
   return handleParseBatch(batch, deps, ctx);
 }

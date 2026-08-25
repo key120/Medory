@@ -24,6 +24,9 @@ export class OpenAICompatibleProvider implements LLMProvider {
     const dataUrl = `data:${input.mimeType};base64,${arrayBufferToBase64(input.bytes)}`;
     const body = {
       model: this.config.vision.model,
+      // 与 chat 一致：协议层强约束纯 JSON 输出。仅靠 prompt 文字要求时，视觉模型
+      // 常把 JSON 包在 code fence 或加解释文字，导致下游 JSON.parse 失败。
+      response_format: { type: "json_object" },
       messages: [
         {
           role: "user",

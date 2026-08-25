@@ -3,6 +3,11 @@ main = "src/index.ts"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
 
+# Workers Logs：持久化 console.* 输出，可在 Cloudflare 面板 Observability 查询。
+# Queue consumer 的 medory-parse diagnostic 稳定错误码依赖它读取（wrangler tail 不稳时的兜底）。
+[observability]
+enabled = true
+
 [[d1_databases]]
 binding = "DB"
 database_name = "medory"
@@ -54,14 +59,15 @@ remote = true
 [vars]
 # 运行环境：SSE 的 once=1 单次快照仅在 "test" 生效，生产必须是 production
 ENVIRONMENT = "production"
-# Account ID / Gateway 已回填为真实值（Account 6d91883f…；AI Gateway 名 medory，需 Task 7 前在 Dashboard 建好）
-CHAT_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/6d91883f86c7acfaabcb1890b73e3d8d/medory/compat"
-VISION_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/6d91883f86c7acfaabcb1890b73e3d8d/medory/compat"
-EMBED_GATEWAY_BASE_URL = "https://gateway.ai.cloudflare.com/v1/6d91883f86c7acfaabcb1890b73e3d8d/medory/compat"
-# AI Gateway 路由 id（与上面三个 base URL 里的 /medory/ 段一致；embed 调用读 env.AI_GATEWAY_ID）
+# Chat/Vision 使用第三方 OpenAI-compatible 平台；adapter 会在此 base URL 后追加 /chat/completions
+CHAT_GATEWAY_BASE_URL = "https://apihub.agnes-ai.com/v1"
+VISION_GATEWAY_BASE_URL = "https://apihub.agnes-ai.com/v1"
+# Embed 使用独立的 OpenAI-compatible embedding 平台；adapter 会在此 base URL 后追加 /embeddings
+EMBED_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
+# AI Gateway 路由 id（embed 调用读 env.AI_GATEWAY_ID）
 AI_GATEWAY_ID = "medory"
-CHAT_MODEL = "PLACEHOLDER_CHAT_MODEL"
-VISION_MODEL = "PLACEHOLDER_VISION_MODEL"
-EMBED_MODEL = "@cf/baai/bge-m3"
+CHAT_MODEL = "agnes-2.5-flash"
+VISION_MODEL = "agnes-2.5-flash"
+EMBED_MODEL = "text-embedding-3-small"
 R2_ACCOUNT_ID = "6d91883f86c7acfaabcb1890b73e3d8d"
 R2_BUCKET_NAME = "medory-files"

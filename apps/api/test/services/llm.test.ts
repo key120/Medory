@@ -48,6 +48,19 @@ describe("OpenAICompatibleProvider", () => {
     expect(body.messages[0].content[1].image_url.url).toBe("data:image/jpeg;base64,AQID");
   });
 
+  it("vision 请求携带 response_format=json_object（镜像 chat，强约束纯 JSON 输出）", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({ choices: [{ message: { content: '{"doc_type":"other","content_md":"# x"}' } }] })
+      )
+    );
+    const provider = new OpenAICompatibleProvider(testConfig);
+    await provider.vision({ bytes: new Uint8Array([1, 2, 3]).buffer, mimeType: "image/jpeg", prompt: "p" });
+    const body = JSON.parse(String((vi.mocked(fetch).mock.calls[0][1] as RequestInit).body));
+    expect(body.response_format).toEqual({ type: "json_object" });
+  });
+
   it("embed 校验返回条数与输入一致", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ data: [{ embedding: [1, 2] }] })));
     const provider = new OpenAICompatibleProvider(testConfig);

@@ -156,6 +156,31 @@ describe("parseDocument", () => {
     expect((error as ParseError).message).not.toContain("张小美");
   });
 
+  it("转录失败在 diagnosticCode 暴露子类型：非 JSON → TRANSCRIPTION_JSON_INVALID", async () => {
+    const fake = new FakeLLMProvider();
+    fake.visionResults.push("not json", "still not json");
+
+    const error = await parseDocument(fake, imageInput).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ParseError);
+    expect((error as ParseError).code).toBe("TRANSCRIPTION_FAILED");
+    expect((error as ParseError).stage).toBe("transcription");
+    // 顶层 code 仍稳定；子类型走 diagnosticCode，供 Queue 诊断日志读取（只含稳定码/字段路径，无隐私）
+    expect((error as ParseError).diagnosticCode).toBe("TRANSCRIPTION_JSON_INVALID");
+  });
+
+  it("转录 JSON 合法但 schema 不符 → diagnosticCode 为 TRANSCRIPTION_SCHEMA_INVALID(字段路径)", async () => {
+    const fake = new FakeLLMProvider();
+    // 合法 JSON、缺必填 content_md：diagnosticCode 只暴露字段路径，不含模型输出内容
+    fake.visionResults.push(JSON.stringify({ doc_type: "other" }), JSON.stringify({ doc_type: "other" }));
+
+    const error = await parseDocument(fake, imageInput).catch((caught: unknown) => caught);
+
+    expect((error as ParseError).code).toBe("TRANSCRIPTION_FAILED");
+    expect((error as ParseError).diagnosticCode).toMatch(/^TRANSCRIPTION_SCHEMA_INVALID\(/);
+    expect((error as ParseError).diagnosticCode).toContain("content_md");
+  });
+
   it("不支持的 MIME 抛专用错误码", async () => {
     const fake = new FakeLLMProvider();
 
