@@ -35,9 +35,15 @@ export function useRegister() {
   });
 }
 
+/**
+ * 登出/账号切换时清空一切随认证身份而来的缓存。documents/document 与 members/member
+ * 同属一个安全边界：漏掉任一类都可能让下一个登录用户短暂看到上一个账号的数据。
+ */
 export function clearAuthenticatedQueries(qc: QueryClient) {
   qc.removeQueries({ queryKey: ["members"] });
   qc.removeQueries({ queryKey: ["member"] });
+  qc.removeQueries({ queryKey: ["documents"] });
+  qc.removeQueries({ queryKey: ["document"] });
   qc.setQueryData(["me"], null);
 }
 

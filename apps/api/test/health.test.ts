@@ -1,6 +1,6 @@
 import { env, applyD1Migrations } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import app from "../src/index";
+import { app } from "../src/index";
 
 beforeAll(async () => {
   // 应用 migrations/ 下的 SQL，使 _health_check 表存在

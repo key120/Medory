@@ -3,6 +3,11 @@ main = "src/index.ts"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
 
+# Workers Logs：持久化 console.* 输出，可在 Cloudflare 面板 Observability 查询。
+# Queue consumer 的 medory-parse diagnostic 稳定错误码依赖它读取（wrangler tail 不稳时的兜底）。
+[observability]
+enabled = true
+
 [[d1_databases]]
 binding = "DB"
 database_name = "medory"
@@ -17,3 +22,52 @@ directory = "../web/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
+
+# ============ M2 新增绑定 ============
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "medory-files"
+
+# 注意：wrangler 的 [[vectorize]] 只接受 binding / index_name（+ remote）。
+# 规格 9.1 把 dimensions / metric 写进了 toml，那是笔误——这两个是
+# **创建索引时**的属性，用 CLI 指定（见 Step 6）。
+# remote = true：Vectorize 没有本地模拟，本地 dev 必须连远程索引。
+[[vectorize]]
+binding = "VECTORIZE"
+index_name = "medory-chunks"
+remote = true
+
+[[queues.producers]]
+binding = "PARSE_QUEUE"
+queue = "medory-parse"
+
+[[queues.consumers]]
+queue = "medory-parse"
+max_batch_size = 1          # 单文档单消息，便于精确重试
+max_batch_timeout = 5       # 秒；batch_size=1 时基本不等待
+max_retries = 3             # 规格 4.5
+max_concurrency = 3         # 限制并发防外部模型 rate limit（本地会被忽略）
+dead_letter_queue = "medory-parse-dlq"
+
+# Workers AI：embedding 的免外部 key 兜底（@cf/baai/bge-m3，1024 维）
+# AI 永远远程执行，remote = false 会直接报错。
+[ai]
+binding = "AI"
+remote = true
+
+[vars]
+# 运行环境：SSE 的 once=1 单次快照仅在 "test" 生效，生产必须是 production
+ENVIRONMENT = "production"
+# Chat/Vision 使用第三方 OpenAI-compatible 平台；adapter 会在此 base URL 后追加 /chat/completions
+CHAT_GATEWAY_BASE_URL = "https://apihub.agnes-ai.com/v1"
+VISION_GATEWAY_BASE_URL = "https://apihub.agnes-ai.com/v1"
+# Embed 使用独立的 OpenAI-compatible embedding 平台；adapter 会在此 base URL 后追加 /embeddings
+EMBED_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
+# AI Gateway 路由 id（embed 调用读 env.AI_GATEWAY_ID）
+AI_GATEWAY_ID = "medory"
+CHAT_MODEL = "agnes-2.5-flash"
+VISION_MODEL = "agnes-2.5-flash"
+EMBED_MODEL = "text-embedding-3-small"
+R2_ACCOUNT_ID = "6d91883f86c7acfaabcb1890b73e3d8d"
+R2_BUCKET_NAME = "medory-files"

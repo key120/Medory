@@ -1,0 +1,73 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Length 377 >>
+stream
+BT
+/F1 12 Tf
+72 760 Td
+(Synthetic sample document page one line 01.) Tj
+0 -14 Td
+(This fixture exists only to test extraction.) Tj
+0 -14 Td
+(It contains no real or personal medical data.) Tj
+0 -14 Td
+(Numbers such as 12 34 56 are placeholders.) Tj
+0 -14 Td
+(The quick brown fox jumps over the lazy dog.) Tj
+0 -14 Td
+(Line six keeps the page above the threshold.) Tj
+0 -14 Td
+ET
+endstream
+endobj
+7 0 obj
+<< /Length 390 >>
+stream
+BT
+/F1 12 Tf
+72 760 Td
+(Synthetic sample document page two line 01.) Tj
+0 -14 Td
+(Second page verifies multi page merging works.) Tj
+0 -14 Td
+(Again there is no private information present.) Tj
+0 -14 Td
+(Placeholder values 78 90 12 mean nothing here.) Tj
+0 -14 Td
+(Pack my box with five dozen liquor jugs today.) Tj
+0 -14 Td
+(Final line pads page two past the limit as well.) Tj
+0 -14 Td
+ET
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000247 00000 n 
+0000000373 00000 n 
+0000000470 00000 n 
+0000000898 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1339
+%%EOF

@@ -8,6 +8,9 @@ dist/
 # 前端设计基线，本地保留、不纳入版本控制（见 spec 8.8）
 DESIGN.md
 
+# Claude Code 仓库指南，本地保留、不纳入版本控制
+CLAUDE.md
+
 # build & deps
 pnpm-lock.yaml.bak
 apps/web/dist/

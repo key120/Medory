@@ -1,5 +1,6 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { MemberSummary } from "@medory/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -131,16 +132,22 @@ function LayoutProbe() {
 }
 
 function renderShell(path = "/") {
+  // AppShell 现在在选中成员时挂载 UploadProvider（内部用 useUploadQueue → useQueryClient），
+  // 所以需要真实的 QueryClient；上传流程本身不在本文件触发。
+  const queryClient = new QueryClient();
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route element={<LayoutProbe />}>
-          <Route path="/" element={<AppShell />}>
-            <Route path="members/:memberId" element={<p>成员内容</p>} />
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route element={<LayoutProbe />}>
+            <Route path="/" element={<AppShell />}>
+              <Route path="members/:memberId" element={<p>成员内容</p>} />
+              <Route path="members/:memberId/documents" element={<p>资料内容</p>} />
+            </Route>
           </Route>
-        </Route>
-      </Routes>
-    </MemoryRouter>,
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 
@@ -194,15 +201,32 @@ describe("AppShell member management", () => {
     expect(screen.getByRole("heading", { name: "新建健康档案" })).toBeTruthy();
   });
 
-  it("navigates to the root after deleting the current member", async () => {
+  it("selects the remaining member after deleting the current one", async () => {
     const user = userEvent.setup();
     renderShell("/members/member-a");
 
     await user.click(screen.getByRole("button", { name: "删除妈妈" }));
     expect(screen.getByText("正在删除：妈妈")).toBeTruthy();
+    // 删除成功后 members query 失效重取的结果
+    setMembers([memberB]);
     await user.click(screen.getByRole("button", { name: "完成删除" }));
 
-    await waitFor(() => expect(pathText()).toBe("/"));
+    // 先回到 /，再由自动选中落到剩下的第一个档案，而不是停在空内容区
+    await waitFor(() => expect(pathText()).toBe("/members/member-b"));
+  });
+
+  it("falls back to the empty state after deleting the last member", async () => {
+    const user = userEvent.setup();
+    setMembers([memberA]);
+    renderShell("/members/member-a");
+
+    await user.click(screen.getByRole("button", { name: "删除妈妈" }));
+    setMembers([]);
+    await user.click(screen.getByRole("button", { name: "完成删除" }));
+
+    // 列表空了就不能再往任何成员跳，否则会在 / 与失效 id 之间来回重定向
+    await waitFor(() => expect(screen.getByRole("button", { name: "创建第一个档案" })).toBeTruthy());
+    expect(pathText()).toBe("/");
   });
 
   it("keeps the current URL after deleting another member", async () => {
@@ -221,5 +245,49 @@ describe("AppShell member management", () => {
     renderShell("/");
 
     expect(screen.getByRole("button", { name: "创建第一个档案" })).toBeTruthy();
+  });
+
+  it("auto-selects the first member when landing on the root", async () => {
+    renderShell("/");
+
+    // 重新登录后进 / 不该停在空内容区；「第一个」就是侧栏第一行
+    await waitFor(() => expect(pathText()).toBe("/members/member-a"));
+    expect(screen.getByText("active:member-a")).toBeTruthy();
+  });
+
+  it("does not auto-select while the member list is still loading", () => {
+    vi.mocked(useMembers).mockReturnValue({ data: undefined, isLoading: true } as never);
+    renderShell("/");
+
+    expect(pathText()).toBe("/");
+  });
+
+  it("renders the outlet on the nested documents route instead of the pick-a-member hint", () => {
+    // 深层路由（/members/:id/documents）必须仍被判定为「选中了成员」，
+    // 否则资料页会被替换成占位内容
+    renderShell("/members/member-a/documents");
+
+    expect(screen.getByText("资料内容")).toBeTruthy();
+  });
+
+  it("keeps the member marked active on the nested documents route", () => {
+    renderShell("/members/member-a/documents");
+
+    expect(screen.getByText("active:member-a")).toBeTruthy();
+  });
+
+  it("no longer renders a top toolbar in the content area", () => {
+    renderShell("/members/member-a");
+
+    // 上传入口下沉到各视图（成员页「最近资料」行、资料页标题行），
+    // shell 不再为它占一条 h-16 工具带
+    expect(screen.queryByRole("button", { name: "上传资料" })).toBeNull();
+  });
+
+  it("does not render a disabled placeholder for the M3 conversation action", () => {
+    renderShell("/members/member-a");
+
+    // 预留布局但不放假按钮
+    expect(screen.queryByRole("button", { name: /会话/ })).toBeNull();
   });
 });

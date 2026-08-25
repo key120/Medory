@@ -13,7 +13,9 @@
   },
   "dependencies": {
     "@medory/shared": "workspace:*",
-    "hono": "^4.6.0"
+    "aws4fetch": "^1.0.20",
+    "hono": "^4.6.0",
+    "unpdf": "1.8.1"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.5.0",

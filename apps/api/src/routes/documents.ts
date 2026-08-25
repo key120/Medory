@@ -1,0 +1,430 @@
+import { Hono } from "hono";
+import type { Context } from "hono";
+import type { AppEnv, Env } from "../types";
+import type {
+  CompleteResponse,
+  DocumentDetail,
+  DocumentFact,
+  DocumentSummary,
+  ParseStatus,
+  PresignResponse,
+} from "@medory/shared";
+import { normalizeDocType, presignRequestSchema } from "@medory/shared";
+import {
+  buildR2Key,
+  computeSha256Hex,
+  presignGet,
+  presignPut,
+} from "../services/storage";
+import { requireMemberAccess } from "../middleware/require-member-access";
+import { requireDocumentAccess } from "../middleware/require-document-access";
+
+export const documents = new Hono<AppEnv>();
+
+const DOC_SELECT = `id, member_id, file_name, mime_type, size_bytes, doc_type,
+  doc_date, institution, department, summary, parse_status, parse_error, created_at`;
+
+type DocumentRow = {
+  id: string;
+  member_id: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  doc_type: string | null;
+  doc_date: string | null;
+  institution: string | null;
+  department: string | null;
+  summary: string | null;
+  parse_status: ParseStatus;
+  parse_error: string | null;
+  created_at: number;
+};
+
+function rowToSummary(row: DocumentRow): DocumentSummary {
+  return {
+    ...row,
+    doc_type: row.doc_type ? normalizeDocType(row.doc_type) : null,
+  };
+}
+
+// 命中同成员同 sha256 时可能查到的既有行（含恢复判断所需字段）。
+type DuplicateRow = {
+  id: string;
+  parse_status: ParseStatus;
+  parse_error: string | null;
+  r2_key: string;
+  size_bytes: number;
+  mime_type: string;
+  file_name: string;
+};
+
+function findBySha(c: Context<AppEnv>, memberId: string, sha256: string) {
+  return c.env.DB.prepare(
+    "SELECT id, parse_status, parse_error, r2_key, size_bytes, mime_type, file_name FROM documents WHERE member_id = ? AND sha256 = ?"
+  )
+    .bind(memberId, sha256)
+    .first<DuplicateRow>();
+}
+
+// D1 唯一约束冲突（并发相同 sha256 抢先入库）。miniflare/生产均为
+// "... UNIQUE constraint failed: ..."，据此判定而非返回 500。
+function isUniqueConstraintError(error: unknown): boolean {
+  const parts: string[] = [];
+  if (error instanceof Error) {
+    parts.push(error.message);
+    const cause = (error as { cause?: unknown }).cause;
+    if (cause) parts.push(cause instanceof Error ? cause.message : String(cause));
+  } else {
+    parts.push(String(error));
+  }
+  return parts.some((p) => /unique constraint failed/i.test(p));
+}
+
+// 既有同 sha 文档的响应：pending 或 UPLOAD_ 失败可恢复（复用同一 id + r2_key 重新签名），
+// 其余状态视为真正重复，不再签名。
+async function respondForDuplicate(
+  c: Context<AppEnv>,
+  memberId: string,
+  userId: string,
+  duplicate: DuplicateRow
+): Promise<Response> {
+  const uploadRecoverable =
+    duplicate.parse_status === "pending" ||
+    (duplicate.parse_status === "failed" && (duplicate.parse_error?.startsWith("UPLOAD_") ?? false));
+  if (uploadRecoverable) {
+    await c.env.DB.prepare(
+      "UPDATE documents SET parse_status='pending', parse_error=NULL WHERE id=? AND member_id=? AND user_id=?"
+    )
+      .bind(duplicate.id, memberId, userId)
+      .run();
+    const retryUrl = await presignPut(c.env, duplicate.r2_key, duplicate.mime_type);
+    return c.json(
+      {
+        document_id: duplicate.id,
+        upload_url: retryUrl,
+        duplicate: false,
+        duplicate_parse_status: null,
+      } satisfies PresignResponse,
+      200
+    );
+  }
+
+  return c.json(
+    {
+      document_id: duplicate.id,
+      upload_url: null,
+      duplicate: true,
+      duplicate_parse_status: duplicate.parse_status,
+    } satisfies PresignResponse,
+    200
+  );
+}
+
+// ---- presign：签发直传 URL，落 pending 行 ----
+documents.post("/presign", requireMemberAccess, async (c) => {
+  const parsed = presignRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: "VALIDATION", details: parsed.error.flatten() }, 400);
+
+  const memberId = c.get("memberId");
+  const userId = c.get("userId");
+  const input = parsed.data;
+
+  const duplicate = await findBySha(c, memberId, input.sha256);
+  if (duplicate) return respondForDuplicate(c, memberId, userId, duplicate);
+
+  const documentId = crypto.randomUUID();
+  const key = buildR2Key(userId, memberId, documentId, input.mime_type);
+  const uploadUrl = await presignPut(c.env, key, input.mime_type);
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO documents
+         (id, member_id, user_id, r2_key, file_name, mime_type, size_bytes, sha256,
+          parse_status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+    )
+      .bind(
+        documentId,
+        memberId,
+        userId,
+        key,
+        input.file_name,
+        input.mime_type,
+        input.size_bytes,
+        input.sha256,
+        Date.now()
+      )
+      .run();
+  } catch (error) {
+    // 并发下另一个请求已抢先插入同 (member_id, sha256)。重查既有行并复用，
+    // 绝不产生第二行，也绝不把唯一约束冲突暴露为 500。
+    if (isUniqueConstraintError(error)) {
+      const existing = await findBySha(c, memberId, input.sha256);
+      if (existing) return respondForDuplicate(c, memberId, userId, existing);
+      return c.json({ error: "CONFLICT" }, 409);
+    }
+    throw error;
+  }
+
+  return c.json(
+    {
+      document_id: documentId,
+      upload_url: uploadUrl,
+      duplicate: false,
+      duplicate_parse_status: null,
+    } satisfies PresignResponse,
+    201
+  );
+});
+
+// ---- complete：R2 head + 服务端 sha256 校验，通过后原子占用并入队 ----
+async function readObjectBytes(object: R2ObjectBody): Promise<ArrayBuffer> {
+  return object.arrayBuffer();
+}
+
+documents.post("/:docId/complete", requireMemberAccess, requireDocumentAccess, async (c) => {
+  const documentId = c.get("docId");
+  const memberId = c.get("memberId");
+  const userId = c.get("userId");
+  const row = await c.env.DB.prepare(
+    "SELECT r2_key, size_bytes, sha256, parse_status FROM documents WHERE id = ? AND member_id = ? AND user_id = ?"
+  )
+    .bind(documentId, memberId, userId)
+    .first<{
+      r2_key: string;
+      size_bytes: number;
+      sha256: string;
+      parse_status: ParseStatus;
+    }>();
+  if (!row) return c.json({ error: "NOT_FOUND" }, 404);
+  if (row.parse_status !== "pending") {
+    return c.json({ document_id: documentId, parse_status: row.parse_status } satisfies CompleteResponse, 200);
+  }
+
+  // 先用 head() 做存在性 + 大小校验（廉价元数据，不打开 body 流）：presignPut 只签
+  // Content-Type、不约束 Content-Length，客户端可上传远超声明 size_bytes 的对象；必须在读取
+  // body 之前用 head() 拦截，避免把超大对象整段缓冲进内存（Worker OOM）。head() 无 body，
+  // 也顺带规避了 vitest 隔离存储对未消费流的 teardown 报错。
+  const head = await c.env.BUCKET.head(row.r2_key);
+  if (!head || head.size !== row.size_bytes) {
+    await c.env.DB.prepare(
+      "UPDATE documents SET parse_status = 'failed', parse_error = ? WHERE id = ? AND member_id = ? AND user_id = ?"
+    )
+      .bind("UPLOAD_SIZE_MISMATCH", documentId, memberId, userId)
+      .run();
+    return c.json({ error: "UPLOAD_INVALID" }, 409);
+  }
+
+  // 仅在对象存在且大小相符时才读 body 重算 sha256；arrayBuffer() 完整消费流，保持隔离存储回收干净。
+  const object = await c.env.BUCKET.get(row.r2_key);
+  if (!object) {
+    await c.env.DB.prepare(
+      "UPDATE documents SET parse_status = 'failed', parse_error = ? WHERE id = ? AND member_id = ? AND user_id = ?"
+    )
+      .bind("UPLOAD_SIZE_MISMATCH", documentId, memberId, userId)
+      .run();
+    return c.json({ error: "UPLOAD_INVALID" }, 409);
+  }
+
+  const actualSha256 = await computeSha256Hex(await readObjectBytes(object));
+  if (actualSha256 !== row.sha256) {
+    await c.env.DB.prepare(
+      "UPDATE documents SET parse_status = 'failed', parse_error = ? WHERE id = ? AND member_id = ? AND user_id = ?"
+    )
+      .bind("UPLOAD_HASH_MISMATCH", documentId, memberId, userId)
+      .run();
+    return c.json({ error: "UPLOAD_INVALID" }, 409);
+  }
+
+  const claimed = await c.env.DB.prepare(
+    `UPDATE documents
+     SET parse_status='processing', parse_error=NULL, parse_generation=parse_generation+1
+     WHERE id=? AND member_id=? AND user_id=? AND parse_status='pending' AND deletion_requested=0
+     RETURNING parse_generation`
+  )
+    .bind(documentId, memberId, userId)
+    .first<{ parse_generation: number }>();
+  if (!claimed) {
+    const current = await c.env.DB.prepare(
+      "SELECT parse_status FROM documents WHERE id=? AND member_id=? AND user_id=?"
+    )
+      .bind(documentId, memberId, userId)
+      .first<{ parse_status: ParseStatus }>();
+    return c.json(
+      { document_id: documentId, parse_status: current?.parse_status ?? row.parse_status } satisfies CompleteResponse,
+      200
+    );
+  }
+  try {
+    await c.env.PARSE_QUEUE.send({
+      document_id: documentId,
+      member_id: memberId,
+      user_id: userId,
+      parse_generation: claimed.parse_generation,
+    });
+  } catch (error) {
+    await c.env.DB.prepare(
+      "UPDATE documents SET parse_status='pending', parse_error=? WHERE id=? AND member_id=? AND user_id=? AND parse_status='processing' AND parse_generation=?"
+    )
+      .bind("QUEUE_SEND_FAILED", documentId, memberId, userId, claimed.parse_generation)
+      .run();
+    throw error;
+  }
+  return c.json({ document_id: documentId, parse_status: "processing" } satisfies CompleteResponse, 202);
+});
+
+// ---- 列表：仅当前成员，按创建时间倒序 ----
+documents.get("/", requireMemberAccess, async (c) => {
+  const rows = await c.env.DB.prepare(
+    `SELECT ${DOC_SELECT} FROM documents
+     WHERE member_id = ? AND user_id = ? ORDER BY created_at DESC`
+  )
+    .bind(c.get("memberId"), c.get("userId"))
+    .all<DocumentRow>();
+  return c.json(rows.results.map(rowToSummary), 200);
+});
+
+// ---- 详情：概要 + 全文 + payload + facts ----
+documents.get("/:docId", requireMemberAccess, requireDocumentAccess, async (c) => {
+  const row = await c.env.DB.prepare(
+    `SELECT ${DOC_SELECT}, patient_name, content_md, payload
+     FROM documents WHERE id = ? AND member_id = ? AND user_id = ?`
+  )
+    .bind(c.get("docId"), c.get("memberId"), c.get("userId"))
+    .first<
+      DocumentRow & {
+        patient_name: string | null;
+        content_md: string | null;
+        payload: string | null;
+      }
+    >();
+  if (!row) return c.json({ error: "NOT_FOUND" }, 404);
+  const facts = await c.env.DB.prepare(
+    `SELECT id, category, name, name_norm, value_num, value_text, unit,
+      ref_low, ref_high, abnormal_flag, fact_date, source_quote
+     FROM document_facts WHERE document_id = ? AND member_id = ? ORDER BY fact_date DESC`
+  )
+    .bind(c.get("docId"), c.get("memberId"))
+    .all<DocumentFact>();
+  return c.json(
+    {
+      ...rowToSummary(row),
+      patient_name: row.patient_name,
+      content_md: row.content_md,
+      payload: row.payload ? JSON.parse(row.payload) : {},
+      facts: facts.results,
+    } satisfies DocumentDetail,
+    200
+  );
+});
+
+// ---- 原件：302 到短时签名的 GET URL（键含当前成员前缀）----
+documents.get("/:docId/file", requireMemberAccess, requireDocumentAccess, async (c) => {
+  const row = await c.env.DB.prepare(
+    "SELECT r2_key FROM documents WHERE id = ? AND member_id = ? AND user_id = ?"
+  )
+    .bind(c.get("docId"), c.get("memberId"), c.get("userId"))
+    .first<{ r2_key: string }>();
+  if (!row) return c.json({ error: "NOT_FOUND" }, 404);
+  return c.redirect(await presignGet(c.env, row.r2_key), 302);
+});
+
+// ---- reparse：仅 failed/partial 可重解析，原子占用后入队 ----
+documents.post("/:docId/reparse", requireMemberAccess, requireDocumentAccess, async (c) => {
+  const documentId = c.get("docId");
+  const memberId = c.get("memberId");
+  const userId = c.get("userId");
+  const row = await c.env.DB.prepare(
+    "SELECT parse_status FROM documents WHERE id = ? AND member_id = ? AND user_id = ?"
+  )
+    .bind(documentId, memberId, userId)
+    .first<{ parse_status: ParseStatus }>();
+  if (!row) return c.json({ error: "NOT_FOUND" }, 404);
+  if (row.parse_status !== "failed" && row.parse_status !== "partial") {
+    return c.json({ error: "REPARSE_NOT_ALLOWED" }, 409);
+  }
+  const claimed = await c.env.DB.prepare(
+    `UPDATE documents
+     SET parse_status = 'processing', parse_error = NULL, parse_generation=parse_generation+1
+     WHERE id = ? AND member_id = ? AND user_id = ?
+       AND parse_status IN ('failed', 'partial') AND deletion_requested=0
+     RETURNING parse_generation`
+  )
+    .bind(documentId, memberId, userId)
+    .first<{ parse_generation: number }>();
+  if (!claimed) return c.json({ error: "REPARSE_ALREADY_QUEUED" }, 409);
+  try {
+    await c.env.PARSE_QUEUE.send({
+      document_id: documentId,
+      member_id: memberId,
+      user_id: userId,
+      parse_generation: claimed.parse_generation,
+    });
+  } catch (error) {
+    await c.env.DB.prepare(
+      "UPDATE documents SET parse_status = ?, parse_error = ? WHERE id = ? AND member_id = ? AND user_id = ? AND parse_generation = ?"
+    )
+      .bind(row.parse_status, "QUEUE_SEND_FAILED", documentId, memberId, userId, claimed.parse_generation)
+      .run();
+    throw error;
+  }
+  return c.json({ document_id: documentId, parse_status: "processing" } satisfies CompleteResponse, 202);
+});
+
+// ---- delete：先原子标记 deleting + 失效 generation，再按 claim 决定是否立即清理 ----
+documents.delete("/:docId", requireMemberAccess, requireDocumentAccess, async (c) => {
+  const docId = c.get("docId");
+  const memberId = c.get("memberId");
+  const userId = c.get("userId");
+  const marked = await c.env.DB.prepare(
+    `UPDATE documents SET deletion_requested=1, parse_status='deleting', parse_generation=parse_generation+1
+     WHERE id=? AND member_id=? AND user_id=? AND deletion_requested=0
+     RETURNING r2_key, parse_generation, parse_claimed`
+  )
+    .bind(docId, memberId, userId)
+    .first<{ r2_key: string; parse_generation: number; parse_claimed: number }>();
+  if (!marked) return c.json({ error: "DELETE_ALREADY_IN_PROGRESS" }, 409);
+  // 已被运行中的 consumer 占用：只标记，交由其在 finalize CAS 失败后补偿并调用
+  // finalizeDeletion（Task 9）。此处绝不与持有 claim 的 consumer 同时操作 Vectorize。
+  if (marked.parse_claimed === 1) return c.json({ ok: true, deleting: true }, 202);
+
+  await finalizeDeletion(c.env, { documentId: docId, memberId, userId, r2Key: marked.r2_key });
+  return c.json({ ok: true }, 200);
+});
+
+// Vectorize deleteByIds 单批上限保守取 1000。
+const VECTORIZE_DELETE_BATCH = 1000;
+
+/**
+ * 唯一允许真正删除文档的函数。顺序固定为 Vectorize → R2 → D1：
+ * 只有外部资源清理成功后，才删除 D1 行（且必须仍是 deletion_requested=1）。
+ * 任一步失败即抛出，保留 deleting 行与其 chunk 行，交由后续 reaper/retry 继续，
+ * 绝不先删 D1、也绝不据此返回成功。chunks 无 generation 列，取该文档全部向量 id。
+ */
+export async function finalizeDeletion(
+  env: Env,
+  args: { documentId: string; memberId: string; userId: string; r2Key: string }
+): Promise<void> {
+  const { documentId, memberId, userId, r2Key } = args;
+
+  const chunkRows = await env.DB.prepare(
+    "SELECT id FROM chunks WHERE document_id = ? AND member_id = ?"
+  )
+    .bind(documentId, memberId)
+    .all<{ id: string }>();
+  const ids = chunkRows.results.map((r) => r.id);
+
+  // 1) 先清 Vectorize（每批 ≤1000）。无 chunk 时不触碰绑定。
+  for (let i = 0; i < ids.length; i += VECTORIZE_DELETE_BATCH) {
+    await env.VECTORIZE.deleteByIds(ids.slice(i, i + VECTORIZE_DELETE_BATCH));
+  }
+
+  // 2) 再删 R2 原件（单文档：删精确 key）。
+  await env.BUCKET.delete(r2Key);
+
+  // 3) 最后删 D1 行（仅当仍处于 deletion_requested=1）；级联清除 chunks / facts。
+  await env.DB.prepare(
+    "DELETE FROM documents WHERE id = ? AND member_id = ? AND user_id = ? AND deletion_requested = 1"
+  )
+    .bind(documentId, memberId, userId)
+    .run();
+}

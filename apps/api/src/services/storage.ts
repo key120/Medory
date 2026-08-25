@@ -1,0 +1,118 @@
+import { AwsClient } from "aws4fetch";
+import type { Env } from "../types";
+
+/**
+ * presigned PUT 有效期（秒）。取 10 分钟：足够 20MB 在慢网络下传完，
+ * 又不给签名过长的可用窗口。
+ * 注意：aws4fetch 若不显式设置 X-Amz-Expires，会静默默认 86400（24 小时）。
+ */
+export const PRESIGN_EXPIRES_SECONDS = 600;
+
+const MIME_EXTENSIONS: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/heic": "heic",
+  "application/pdf": "pdf",
+};
+
+export function extensionForMime(mime: string): string {
+  return MIME_EXTENSIONS[mime] ?? "bin";
+}
+
+/**
+ * 组装 R2 对象键（规格 3.1 documents.r2_key）。
+ * userId / memberId 只能来自服务端可信上下文（c.get("userId") / c.get("memberId")），
+ * 绝不接受客户端传入 —— 对象键把成员边界烧进了存储路径。
+ */
+export function buildR2Key(
+  userId: string,
+  memberId: string,
+  documentId: string,
+  mimeType: string
+): string {
+  return `users/${userId}/members/${memberId}/${documentId}.${extensionForMime(mimeType)}`;
+}
+
+function r2Client(env: Env): AwsClient {
+  return new AwsClient({
+    accessKeyId: env.R2_ACCESS_KEY_ID,
+    secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+    service: "s3",  // R2 忽略，但 SigV4 需要
+    region: "auto", // R2 忽略，但 SigV4 需要
+  });
+}
+
+/**
+ * 为浏览器直传签发 presigned PUT URL（规格 4.1 步骤 2）。
+ *
+ * 两个必须记住的坑：
+ * 1) `allHeaders: true` 是把 content-type 纳入签名的前提。aws4fetch 默认把
+ *    content-type 当作 UNSIGNABLE_HEADER 丢掉，导致 R2 完全不校验上传类型
+ *    （Cloudflare 官方示例在这点上是错的）。
+ * 2) X-Amz-Expires 必须显式设置，否则默认 24 小时。
+ */
+export async function presignPut(
+  env: Env,
+  key: string,
+  contentType: string
+): Promise<string> {
+  const url = new URL(
+    `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${env.R2_BUCKET_NAME}/${key}`
+  );
+  url.searchParams.set("X-Amz-Expires", String(PRESIGN_EXPIRES_SECONDS));
+
+  const signed = await r2Client(env).sign(
+    new Request(url, { method: "PUT", headers: { "Content-Type": contentType } }),
+    { aws: { signQuery: true, allHeaders: true } }
+  );
+  return signed.url.toString();
+}
+
+/**
+ * 为原件预览/下载签发 presigned GET URL（规格 7 的 `/file` 端点 302 到它）。
+ * GET 不需要绑定 content-type，故不传 allHeaders。
+ * 浏览器以 <img src> / <iframe src> 直接加载不触发 CORS 预检；
+ * 若将来改用 fetch() 读取，需要给 R2 桶的 CORS 追加 GET 方法。
+ */
+export async function presignGet(env: Env, key: string): Promise<string> {
+  const url = new URL(
+    `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${env.R2_BUCKET_NAME}/${key}`
+  );
+  url.searchParams.set("X-Amz-Expires", String(PRESIGN_EXPIRES_SECONDS));
+
+  const signed = await r2Client(env).sign(new Request(url, { method: "GET" }), {
+    aws: { signQuery: true },
+  });
+  return signed.url.toString();
+}
+
+/** SHA-256 → 64 位小写 hex。用于 complete 阶段服务端重算校验（规格 4.1 步骤 4 防伪造）。 */
+export async function computeSha256Hex(bytes: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * 删除某前缀下的全部对象，返回删除数量。
+ * 用于删除成员（清空该成员整个前缀）与删除单个文档。
+ * R2 list 单次上限 1000，必须按 cursor 翻页，否则大档案会残留孤儿对象。
+ */
+export async function deleteByPrefix(env: Env, prefix: string): Promise<number> {
+  let deleted = 0;
+  let cursor: string | undefined;
+
+  do {
+    const listed = await env.BUCKET.list({ prefix, cursor, limit: 1000 });
+    const keys = listed.objects.map((o) => o.key);
+    if (keys.length > 0) {
+      await env.BUCKET.delete(keys);
+      deleted += keys.length;
+    }
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+
+  return deleted;
+}

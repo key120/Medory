@@ -1,0 +1,3 @@
+# PDF test fixtures store absolute byte offsets in their xref table, so any line-ending
+# rewrite by git corrupts them. Keep them byte-exact on every platform.
+*.pdf binary

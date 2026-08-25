@@ -101,3 +101,55 @@ describe("MemberRow", () => {
     expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-a");
   });
 });
+
+describe("MemberRow 健康资料二级目录", () => {
+  function renderOne(member: MemberSummary, path = "/members/member-a") {
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <MemberRow member={member} active onEdit={vi.fn()} onDelete={vi.fn()} />
+        <LocationProbe />
+      </MemoryRouter>
+    );
+  }
+
+  const withDocs: MemberSummary = { ...members[0], document_count: 3 };
+
+  it("document_count 为 0 时不显示健康资料入口", () => {
+    renderOne(members[0]);
+
+    expect(screen.queryByRole("button", { name: /展开.*妈妈/ })).toBeNull();
+    expect(screen.queryByText("健康资料")).toBeNull();
+  });
+
+  it("document_count > 0 时可展开出健康资料入口并显示计数", async () => {
+    const user = userEvent.setup();
+    renderOne(withDocs);
+
+    await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
+
+    const link = screen.getByRole("link", { name: /健康资料/ });
+    expect(link.getAttribute("href")).toBe("/members/member-a/documents");
+    expect(link.textContent).toContain("3");
+  });
+
+  it("点击展开箭头不导航", async () => {
+    const user = userEvent.setup();
+    renderOne(withDocs, "/members/member-b");
+
+    await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
+
+    expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-b");
+  });
+
+  it("在资料深路由上默认展开，便于看清当前位置", () => {
+    renderOne(withDocs, "/members/member-a/documents");
+
+    expect(screen.getByRole("link", { name: /健康资料/ })).toBeTruthy();
+  });
+
+  it("成员名仍链接到成员主页而不是资料页", () => {
+    renderOne(withDocs);
+
+    expect(screen.getByRole("link", { name: /妈妈/ }).getAttribute("href")).toBe("/members/member-a");
+  });
+});
