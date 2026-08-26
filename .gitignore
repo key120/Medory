@@ -16,3 +16,7 @@ pnpm-lock.yaml.bak
 apps/web/dist/
 .turbo/
 coverage/
+
+# Claude Code 本地代理数据与 SDD 账本，本地保留、不纳入版本控制
+.claude/
+.superpowers/
