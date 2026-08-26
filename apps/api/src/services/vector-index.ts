@@ -16,11 +16,19 @@ export interface StoredVector {
   metadata: StoredVectorMetadata;
 }
 
+/**
+ * 查询命中随带的 metadata：属**不可信边界**——索引侧可能返回缺字段、空串或指向别的成员的
+ * metadata（changeset 异步、历史脏向量、人为投毒）。故用 Partial 描述，检索层必须先做运行时
+ * 归属断言（member_id 相等 + document_id 非空）才可当 StoredVectorMetadata 消费。
+ * 写入侧（upsert）仍要求完整的 StoredVectorMetadata，不得借此弱化写入契约。
+ */
+export type QueriedVectorMetadata = Partial<StoredVectorMetadata>;
+
 export interface VectorIndex {
   upsert(vectors: StoredVector[]): Promise<{ mutationId: string }>;
   deleteByIds(ids: string[]): Promise<{ mutationId: string }>;
   query(
     vector: number[],
     options: { topK?: number; filter?: { member_id?: string }; returnMetadata?: boolean | "all" | "indexed" },
-  ): Promise<{ matches: Array<{ id: string; score: number; metadata: StoredVectorMetadata }>; count: number }>;
+  ): Promise<{ matches: Array<{ id: string; score: number; metadata: QueriedVectorMetadata }>; count: number }>;
 }

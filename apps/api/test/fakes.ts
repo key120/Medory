@@ -1,13 +1,28 @@
-import type { StoredVector, VectorIndex } from "../src/services/vector-index";
+import type { QueriedVectorMetadata, StoredVector, VectorIndex } from "../src/services/vector-index";
 import type { ChatOptions, LLMMessage, LLMProvider, VisionInput } from "../src/services/llm/types";
 
+/** 可注入的一条 query 命中。metadata 走不可信边界类型，允许缺字段或指向别的成员。 */
+export type FakeQueryMatch = { id: string; score: number; metadata: QueriedVectorMetadata };
+
+export interface FakeVectorIndex extends VectorIndex {
+  /** 已写入的向量，测试可直接读它断言 upsert/deleteByIds 的效果。 */
+  vectors: Map<string, StoredVector>;
+  /**
+   * 注入的命中队列：非 null 时 query 原样返回它（含违反成员边界的 metadata），
+   * 用于驱动检索层的越界断言用例；为 null 时走下面基于 `vectors` 的默认行为。
+   */
+  queryMatches: FakeQueryMatch[] | null;
+}
+
 // 内存版 Vectorize fake：deleteByIds/upsert 直接读写 Map，query 强制 member_id filter。
-// query 缺少 member_id 时抛 MEMBER_FILTER_REQUIRED —— 检索隔离的守卫，供 Task 9 的检索用例复用；
-// 红线8 只用到 upsert/deleteByIds，query 的 filter 强制留待 Task 9。测试可直接读 `.vectors` 断言。
-export function createFakeVectorIndex(): VectorIndex & { vectors: Map<string, StoredVector> } {
+// query 缺少 member_id 时抛 MEMBER_FILTER_REQUIRED —— 检索隔离的守卫（红线12 与检索用例都靠它）。
+// 默认 query 按 metadata.member_id 过滤，并给出**确定性递减分数**（1、0.99、0.98…），
+// 使排序断言稳定；需要精确控制命中或注入恶意 metadata 时改用 `queryMatches`。
+export function createFakeVectorIndex(): FakeVectorIndex {
   const vectors = new Map<string, StoredVector>();
-  return {
+  const fake: FakeVectorIndex = {
     vectors,
+    queryMatches: null,
     async upsert(items) {
       for (const item of items) vectors.set(item.id, structuredClone(item));
       return { mutationId: crypto.randomUUID() };
@@ -17,14 +32,20 @@ export function createFakeVectorIndex(): VectorIndex & { vectors: Map<string, St
       return { mutationId: crypto.randomUUID() };
     },
     async query(_vector, options) {
+      // filter 校验必须在注入分支**之前**：否则「移除 filter.member_id」的变异会被注入路径掩盖。
       if (!options.filter?.member_id) throw new Error("MEMBER_FILTER_REQUIRED");
+      if (fake.queryMatches) {
+        const injected = structuredClone(fake.queryMatches);
+        return { matches: injected, count: injected.length };
+      }
       const filtered = [...vectors.values()]
         .filter((item) => item.metadata.member_id === options.filter?.member_id)
         .slice(0, options.topK ?? 5)
-        .map((item) => ({ id: item.id, score: 1, metadata: item.metadata }));
+        .map((item, index) => ({ id: item.id, score: (100 - index) / 100, metadata: item.metadata }));
       return { matches: filtered, count: filtered.length };
     },
   };
+  return fake;
 }
 
 // 离线 LLM fake：记录每次调用，按测试注入 chat/vision 的输出或错误（Error 即抛出，
