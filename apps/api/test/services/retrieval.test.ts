@@ -144,27 +144,32 @@ async function seedVector(index: FakeVectorIndex, chunkId: string, memberId: str
 }
 
 /**
- * D1 探针：记录全部 prepare 的 SQL，并可按 SQL 片段替换 `all()` 的返回行。
+ * D1 探针：记录全部 prepare 的 SQL，可按 SQL 片段替换 `all()` 的返回行，并统计**实际生效**的
+ * override 次数。
  *
- * 用途一（记录）：断言空命中时根本没有发出 chunks 查询，也没有 `IN ()` 这类非法 SQL。
+ * 用途一（记录）：证明空命中时只发出了画像那一条查询，根本没有 chunks 往返（肯定式断言：
+ * 语句数恰为 1 且就是画像查询——SQL 文本漂移时会变红，不会静默真空通过）。
  * 用途二（投毒）：SQL 双过滤在位时，越界行根本不会被返回，第 3 道防线的**运行时断言**
  * 因此无法被黑盒用例触达。探针直接喂入越界行，使「运行时断言」与「SQL 谓词」两层
  * 各自独立可证伪（同规格 3.2「逐层独立」，与 conversations.test.ts 的守卫探针同思路）。
  * 它只证明断言有效，**不**证明生产 SQL 真的带着谓词——后者由本文件的黑盒用例锁定。
  *
- * 注意：match 是对生产 SQL 文本的耦合（"FROM chunks" / "FROM document_facts"），
- * 改动 retrieval.ts 的 SQL 排版时需同步这里。
+ * match 是对生产 SQL 文本的耦合（"FROM chunks" / "FROM document_facts"）。失配不会造成假绿：
+ * 每个投毒用例都断言 `overrideHits()` 恰为 1，把「override 真的生效了」变成构造上的保证；
+ * 且失配时查询会落到真实 D1、查不到越界行，`rejects` 断言随即响亮失败。
  */
 function createDbProbe(
   base: D1Database,
   overrides: Array<{ match: string; results: unknown[] }> = []
-): { db: D1Database; statements: string[] } {
+): { db: D1Database; statements: string[]; overrideHits: () => number } {
   const statements: string[] = [];
+  let overrideHits = 0;
   const db = {
     prepare(sql: string) {
       statements.push(sql);
       const override = overrides.find((item) => sql.includes(item.match));
       if (!override) return base.prepare(sql);
+      overrideHits += 1;
       const stub = {
         bind: () => stub,
         all: async () => ({ results: override.results, success: true, meta: {} }),
@@ -175,7 +180,7 @@ function createDbProbe(
       return stub;
     },
   } as unknown as D1Database;
-  return { db, statements };
+  return { db, statements, overrideHits: () => overrideHits };
 }
 
 interface Deps {
@@ -487,6 +492,28 @@ describe("retrieve · 第 3 层 Vectorize 语义层", () => {
     expect(JSON.stringify(result)).not.toContain("160/100");
   });
 
+  it("文档 user_id 属他人的脏行不进 chunks（钉住 documents.user_id 谓词）", async () => {
+    await seedTwoMembers();
+    await seedUser(OTHER_USER);
+    // member_id 仍是本人成员、状态可检索、向量 metadata 也如实指向成员 A——
+    // 唯一的破绽是文档的冗余 user_id 属于他人。运行时断言只比较 member_id/doc_member_id，
+    // 发现不了这种脏行，所以这条防线**只**由 `documents.user_id = ?` 谓词承担。
+    // 删掉该谓词会让脏行的原文被返回给调用方（不是 fail-closed，而是静默泄露），故必须有本用例。
+    await seedDocument({ id: "doc-dirty", memberId: MEMBER_A, userId: OTHER_USER, parseStatus: "done" });
+    const chunkId = await seedChunk({ documentId: "doc-dirty", memberId: MEMBER_A, seq: 0, text: "脏行的空腹血糖 12.3" });
+    const deps = createDeps();
+    await seedVector(deps.index, chunkId, MEMBER_A, "doc-dirty");
+
+    const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "最近的检查结论" });
+
+    expect(result.chunks).toEqual([]);
+    expect(result.hasPersonalData).toBe(false);
+    expect(JSON.stringify(result)).not.toContain("脏行的空腹血糖 12.3");
+    // 脏行本身不被删改，只是不参与检索
+    const alive = await env.DB.prepare("SELECT id FROM chunks WHERE id = ?").bind(chunkId).first();
+    expect(alive).not.toBeNull();
+  });
+
   it("跨成员 metadata 命中立即抛 CrossMemberLeakError，且除 embed 外未调用任何模型能力", async () => {
     await seedTwoMembers();
     await seedDocument({ id: "doc-b", memberId: MEMBER_B, userId: USER, parseStatus: "done" });
@@ -524,7 +551,7 @@ describe("retrieve · 第 3 层 Vectorize 语义层", () => {
     ).rejects.toBeInstanceOf(CrossMemberLeakError);
   });
 
-  it("空命中：不发 chunks 查询、不产生 IN () 非法 SQL，chunks 为空且 hasPersonalData 为 false", async () => {
+  it("空命中：只发出画像那一条查询（不发 chunks 往返、无 IN () 之说），chunks 为空且 hasPersonalData 为 false", async () => {
     await seedTwoMembers();
     const probe = createDbProbe(env.DB);
     const deps = createDeps(probe.db);
@@ -535,8 +562,12 @@ describe("retrieve · 第 3 层 Vectorize 语义层", () => {
     expect(result.chunks).toEqual([]);
     expect(result.facts).toEqual([]);
     expect(result.hasPersonalData).toBe(false);
-    expect(probe.statements.some((sql) => sql.includes("FROM chunks"))).toBe(false);
-    expect(probe.statements.some((sql) => sql.includes("IN ()"))).toBe(false);
+    // 肯定式断言：本次检索**总共只**准备了一条语句，且它就是第 1 层的画像查询。
+    // 这同时覆盖「没发 chunks 查询」「没拼 IN () 非法 SQL」「没发无意义的 facts 往返」——
+    // 且 SQL 文本一旦漂移会直接变红，不会像否定式 `some(...)===false` 那样真空通过。
+    expect(probe.statements).toHaveLength(1);
+    expect(probe.statements[0]).toMatch(/FROM\s+members/);
+    expect(probe.statements[0]).toContain("user_id = ?");
   });
 
   it("facts 非空但 chunks 为空时 hasPersonalData 仍为 true", async () => {
@@ -590,6 +621,8 @@ describe("retrieve · 运行时越界断言（D1 探针，绕过 SQL 双过滤�
     await expect(
       retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "检查" })
     ).rejects.toMatchObject({ code: "CROSS_MEMBER_LEAK", expectedMemberId: MEMBER_A, actualMemberId: MEMBER_B });
+    // 构造性保证：override 确实生效过一次（若 SQL 文本漂移导致失配，此处立刻变红）
+    expect(probe.overrideHits()).toBe(1);
   });
 
   it("chunks 行所属 documents.member_id 与期望不一致 → 抛错", async () => {
@@ -620,6 +653,7 @@ describe("retrieve · 运行时越界断言（D1 探针，绕过 SQL 双过滤�
     await expect(
       retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "检查" })
     ).rejects.toMatchObject({ code: "CROSS_MEMBER_LEAK", expectedMemberId: MEMBER_A, actualMemberId: MEMBER_B });
+    expect(probe.overrideHits()).toBe(1);
   });
 
   it("facts 行的 member_id 与期望不一致 → 抛错而非静默忽略", async () => {
@@ -651,6 +685,7 @@ describe("retrieve · 运行时越界断言（D1 探针，绕过 SQL 双过滤�
     await expect(
       retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "最近血糖变化" })
     ).rejects.toMatchObject({ code: "CROSS_MEMBER_LEAK", expectedMemberId: MEMBER_A, actualMemberId: MEMBER_B });
+    expect(probe.overrideHits()).toBe(1);
     // 越界即抛，绝不继续走语义层
     expect(deps.provider.embedCalls).toEqual([]);
   });
