@@ -6,9 +6,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  // 先删子表再删父表，遵守外键顺序
+  // 先删子表再删父表，遵守外键顺序（messages → conversations → members）
   await env.DB.exec(
-    "DELETE FROM document_facts;\nDELETE FROM chunks;\nDELETE FROM documents;\nDELETE FROM members;\nDELETE FROM users;"
+    "DELETE FROM messages;\nDELETE FROM conversations;\nDELETE FROM document_facts;\nDELETE FROM chunks;\nDELETE FROM documents;\nDELETE FROM members;\nDELETE FROM users;"
   );
 });
 
@@ -120,5 +120,96 @@ describe("迁移 0003", () => {
       "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_facts_trend'"
     ).first<{ name: string }>();
     expect(row?.name).toBe("idx_facts_trend");
+  });
+});
+
+async function insertConversation(
+  id: string,
+  memberId: string,
+  userId: string,
+  title = "血糖趋势"
+): Promise<void> {
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO conversations (id, member_id, user_id, title, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  )
+    .bind(id, memberId, userId, title, now, now)
+    .run();
+}
+
+async function insertMessage(
+  id: string,
+  conversationId: string,
+  memberId: string,
+  role: string,
+  content = "最近血糖怎么样？"
+): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO messages (id, conversation_id, member_id, role, content, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  )
+    .bind(id, conversationId, memberId, role, content, Date.now())
+    .run();
+}
+
+describe("迁移 0004", () => {
+  it("删除成员级联清除 conversations / messages（隔离红线的 D1 部分）", async () => {
+    const { userId, memberId } = await seedUserAndMember();
+    await insertConversation("cv-1", memberId, userId);
+    await insertMessage("msg-1", "cv-1", memberId, "user");
+    await insertMessage("msg-2", "cv-1", memberId, "assistant", "空腹血糖 8.9 mmol/L，偏高。");
+
+    await env.DB.prepare("DELETE FROM members WHERE id = ?").bind(memberId).run();
+
+    for (const table of ["conversations", "messages"]) {
+      const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>();
+      expect(row?.n, `${table} 应被级联清空`).toBe(0);
+    }
+  });
+
+  it("删除会话级联清除其 messages", async () => {
+    const { userId, memberId } = await seedUserAndMember();
+    await insertConversation("cv-1", memberId, userId);
+    await insertConversation("cv-2", memberId, userId, "用药提醒");
+    await insertMessage("msg-1", "cv-1", memberId, "user");
+    await insertMessage("msg-2", "cv-2", memberId, "user");
+
+    await env.DB.prepare("DELETE FROM conversations WHERE id = ?").bind("cv-1").run();
+
+    const { results } = await env.DB.prepare("SELECT id FROM messages ORDER BY id").all<{ id: string }>();
+    expect(results.map((r) => r.id)).toEqual(["msg-2"]);
+  });
+
+  it("messages.citations 默认 '[]'，role 只接受 user/assistant", async () => {
+    const { userId, memberId } = await seedUserAndMember();
+    await insertConversation("cv-1", memberId, userId);
+    await insertMessage("msg-1", "cv-1", memberId, "user");
+    const row = await env.DB.prepare(
+      "SELECT citations, model, token_usage FROM messages WHERE id = ?"
+    )
+      .bind("msg-1")
+      .first<{ citations: string; model: string | null; token_usage: string | null }>();
+    expect(row?.citations).toBe("[]");
+    expect(row?.model).toBeNull();
+    expect(row?.token_usage).toBeNull();
+
+    await expect(insertMessage("msg-bad", "cv-1", memberId, "system")).rejects.toThrow();
+  });
+
+  it("会话与消息索引存在", async () => {
+    const expected = [
+      "idx_conversations_member",
+      "idx_conversations_user",
+      "idx_messages_conversation",
+      "idx_messages_member_created",
+    ];
+    const { results } = await env.DB.prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name IN
+         ('idx_conversations_member', 'idx_conversations_user',
+          'idx_messages_conversation', 'idx_messages_member_created')
+       ORDER BY name`
+    ).all<{ name: string }>();
+    expect(results.map((r) => r.name)).toEqual([...expected].sort());
   });
 });

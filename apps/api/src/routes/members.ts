@@ -54,15 +54,16 @@ function rowToDetail(r: MemberRow): MemberDetail {
 const SELECT_COLS =
   "id, name, gender, birth_date, height_cm, weight_kg, blood_type, chronic_conditions, allergies, long_term_meds, notes, created_at, updated_at";
 
-// 列表查询：真实文档计数用相关子查询（仍以 user_id 为外层边界）。M2 尚无 conversations 表，
-// conversation_count 继续用常量 0，绝不在 SQL 引用不存在的表。
+// 列表查询：文档与会话计数都用相关子查询（仍以 user_id 为外层边界）。两个子查询都带
+// user_id 条件，冗余列因此参与二次过滤——脏行或跨用户行一律不计入。
 const memberListSelect = `
   SELECT ${SELECT_COLS.split(", ")
     .map((column) => `m.${column}`)
     .join(", ")},
          (SELECT COUNT(*) FROM documents d
           WHERE d.member_id = m.id AND d.user_id = m.user_id) AS document_count,
-         0 AS conversation_count
+         (SELECT COUNT(*) FROM conversations c
+          WHERE c.member_id = m.id AND c.user_id = m.user_id) AS conversation_count
   FROM members m
   WHERE m.user_id = ?
   ORDER BY m.created_at DESC`;
@@ -75,7 +76,7 @@ interface MemberListRow extends MemberRow {
 
 export const members = new Hono<AppEnv>();
 
-// 列表：当前用户全部档案 + 真实文档计数（会话计数 M2 恒 0）
+// 列表：当前用户全部档案 + 真实文档与会话计数
 members.get("/", async (c) => {
   const userId = c.get("userId");
   const rows = await c.env.DB.prepare(memberListSelect).bind(userId).all<MemberListRow>();
@@ -120,6 +121,7 @@ members.post("/", async (c) => {
   const row = await c.env.DB.prepare(`SELECT ${SELECT_COLS} FROM members WHERE id = ?`)
     .bind(id)
     .first<MemberRow>();
+  // 新建档案必然还没有文档与会话，两个计数直接给 0——不要在这里补子查询。
   const summary: MemberSummary = { ...rowToDetail(row!), document_count: 0, conversation_count: 0 };
   return c.json(summary, 201);
 });

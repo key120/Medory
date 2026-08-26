@@ -8,8 +8,22 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   // D1 exec requires newline-separated statements (one statement per line).
-  await env.DB.exec("DELETE FROM members;\nDELETE FROM users;");
+  // 子表先于父表：messages → conversations → members。
+  await env.DB.exec(
+    "DELETE FROM messages;\nDELETE FROM conversations;\nDELETE FROM members;\nDELETE FROM users;"
+  );
 });
+
+// 直接落一行会话（任务 2 尚无会话 CRUD 路由），用于验证列表计数按成员/用户收敛。
+async function seedConversation(memberId: string, userId: string, id: string) {
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO conversations (id, member_id, user_id, title, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  )
+    .bind(id, memberId, userId, "血糖趋势", now, now)
+    .run();
+}
 
 async function createMember(cookie: string, body: object) {
   return app.request(
@@ -146,5 +160,53 @@ describe("成员 CRUD", () => {
     const { cookie } = await registerUser(app, env, "m6@example.com");
     const res = await createMember(cookie, { gender: "female" });
     expect(res.status).toBe(400);
+  });
+});
+
+describe("成员列表 conversation_count", () => {
+  it("按成员分别计数，不返回全局计数", async () => {
+    const { cookie, userId } = await registerUser(app, env, "cc1@example.com");
+    const first = await (await createMember(cookie, { name: "甲" })).json<any>();
+    const second = await (await createMember(cookie, { name: "乙" })).json<any>();
+    await seedConversation(first.id, userId, "cv-1");
+
+    const res = await app.request("/api/members", { headers: { cookie } }, env);
+    expect(res.status).toBe(200);
+    const body = await res.json<any[]>();
+    const byId = new Map(body.map((m) => [m.id, m.conversation_count]));
+    expect(byId.get(first.id)).toBe(1);
+    expect(byId.get(second.id)).toBe(0);
+  });
+
+  it("跨用户不串计数（另一用户的会话不计入本用户成员）", async () => {
+    const a = await registerUser(app, env, "cc2a@example.com");
+    const b = await registerUser(app, env, "cc2b@example.com");
+    const memberA = await (await createMember(a.cookie, { name: "甲家成员" })).json<any>();
+    const memberB = await (await createMember(b.cookie, { name: "乙家成员" })).json<any>();
+    await seedConversation(memberA.id, a.userId, "cv-a1");
+    await seedConversation(memberA.id, a.userId, "cv-a2");
+    await seedConversation(memberB.id, b.userId, "cv-b1");
+
+    const resA = await app.request("/api/members", { headers: { cookie: a.cookie } }, env);
+    const bodyA = await resA.json<any[]>();
+    expect(bodyA).toHaveLength(1);
+    expect(bodyA[0].conversation_count).toBe(2);
+
+    const resB = await app.request("/api/members", { headers: { cookie: b.cookie } }, env);
+    const bodyB = await resB.json<any[]>();
+    expect(bodyB).toHaveLength(1);
+    expect(bodyB[0].conversation_count).toBe(1);
+  });
+
+  it("同用户下 user_id 不匹配的脏会话行不计入（冗余列二次过滤生效）", async () => {
+    const { cookie, userId } = await registerUser(app, env, "cc3@example.com");
+    const member = await (await createMember(cookie, { name: "甲" })).json<any>();
+    await seedConversation(member.id, userId, "cv-ok");
+    // user_id 与成员归属不一致：投影带 user_id 条件，应被排除
+    await seedConversation(member.id, "u-other", "cv-dirty");
+
+    const res = await app.request("/api/members", { headers: { cookie } }, env);
+    const body = await res.json<any[]>();
+    expect(body[0].conversation_count).toBe(1);
   });
 });
