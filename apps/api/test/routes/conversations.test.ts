@@ -1,6 +1,11 @@
 import { env, applyD1Migrations } from "cloudflare:test";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { Hono } from "hono";
 import { app } from "../../src/index";
+import type { AppEnv } from "../../src/types";
+import { requireAuth } from "../../src/middleware/require-auth";
+import { requireMemberAccess } from "../../src/middleware/require-member-access";
+import { requireConversationAccess } from "../../src/middleware/require-conversation-access";
 import { createMemberFor, registerUser } from "../helpers";
 
 beforeAll(async () => {
@@ -12,6 +17,9 @@ beforeEach(async () => {
   await env.DB.exec(
     "DELETE FROM messages;\nDELETE FROM conversations;\nDELETE FROM document_facts;\nDELETE FROM chunks;\nDELETE FROM documents;\nDELETE FROM members;\nDELETE FROM users;"
   );
+});
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 // ---- 本文件内的小工具（app/env 在此作用域内可用）----
@@ -131,7 +139,7 @@ describe("会话端点未登录一律 401（挂载前缀正确）", () => {
 
 // ============ 创建 ============
 describe("创建会话", () => {
-  it("空 body 生成默认标题「与{成员名}的会话 · YYYY-MM-DD」并返回 201", async () => {
+  it("body 为 {} 时生成默认标题「与{成员名}的会话 · YYYY-MM-DD」并返回 201", async () => {
     const u = await registerUser(app, env, "conv-create-1@example.com");
     const m = await createMemberFor(app, env, u.cookie, "妈妈");
 
@@ -162,6 +170,54 @@ describe("创建会话", () => {
     expect(row?.member_id).toBe(m);
     expect(row?.user_id).toBe(u.userId);
     expect(row?.title).toBe(body.title);
+  });
+
+  // 前端 api.post(url) 在 body === undefined 时既不发 body 也不发 content-type
+  // （apps/web/src/lib/api.ts），任务 9 的「新建会话」按钮走的正是这条路径。
+  it("完全不带 body 的 POST 仍返回 201 与默认标题（前端 api.post(url) 的真实形态）", async () => {
+    const u = await registerUser(app, env, "conv-create-nobody@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "妈妈");
+
+    const res = await app.request(convBase(m), { method: "POST", headers: { cookie: u.cookie } }, env);
+
+    expect(res.status).toBe(201);
+    const body = await res.json<{ id: string; title: string; message_count: number }>();
+    expect(body.title).toMatch(/^与妈妈的会话 · \d{4}-\d{2}-\d{2}$/);
+    expect(body.message_count).toBe(0);
+    expect((await convRowById(body.id))?.title).toBe(body.title);
+    expect(await countConversations(m)).toBe(1);
+  });
+
+  it("畸形 body 仍返回 400 VALIDATION（不能与「无 body」混为一谈）", async () => {
+    const u = await registerUser(app, env, "conv-create-badbody@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "妈妈");
+
+    const res = await app.request(
+      convBase(m),
+      {
+        method: "POST",
+        headers: { cookie: u.cookie, "content-type": "application/json" },
+        body: "not json",
+      },
+      env
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json<{ error: string }>()).error).toBe("VALIDATION");
+    expect(await countConversations(m)).toBe(0);
+  });
+
+  it("默认标题用 Asia/Shanghai 日历日（UTC 前一日的 CST 清晨仍取当日）", async () => {
+    // 2026-08-25T17:30Z = 2026-08-26 01:30 CST。按 UTC 取日期会得到 08-25（错），
+    // 按固定 +08:00 偏移取日期得到 08-26（对）。只伪造 Date，不动其他定时器。
+    // 必须在注册前就把钟拨好：JWT 带 iat，先用真实时间签发再回拨会被判为「未来签发」→ 401。
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 7, 25, 17, 30) });
+    const u = await registerUser(app, env, "conv-create-tz@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "妈妈");
+
+    const res = await app.request(convBase(m), { method: "POST", headers: { cookie: u.cookie } }, env);
+
+    expect(res.status).toBe(201);
+    expect((await res.json<{ title: string }>()).title).toBe("与妈妈的会话 · 2026-08-26");
   });
 
   it("传入 title 时按 trim 后的值落库", async () => {
@@ -289,6 +345,108 @@ describe("会话资源守卫", () => {
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: "NOT_FOUND" });
   });
+
+  // 判别性用例：脏行的 member_id 指向本用户的成员，但 user_id 属于另一个用户。
+  // member_id 谓词此时**放行**，只有 user_id 谓词能挡住——守卫层与路由层的 user_id
+  // 条件因此被真正钉死（去掉任一处，本用例即失败）。这个状态无法经由 API 制造，只能直接播种。
+  it.each(["GET", "PATCH", "DELETE"] as const)(
+    "member_id 匹配但 user_id 属于他人的脏会话行返回 404 且不被改动（%s）",
+    async (method) => {
+      const u = await registerUser(app, env, `conv-dirty-user-${method}@example.com`);
+      const other = await registerUser(app, env, `conv-dirty-owner-${method}@example.com`);
+      const m = await createMemberFor(app, env, u.cookie, "妈妈");
+      // member_id = u 的成员（有 FK，必须真实存在），user_id = 另一个用户（无 FK，可任意）
+      await seedConversation({ id: "dirty", memberId: m, userId: other.userId, title: "脏行" });
+
+      const res = await app.request(
+        `${convBase(m)}/dirty`,
+        {
+          method,
+          headers: { cookie: u.cookie, "content-type": "application/json" },
+          body: method === "PATCH" ? JSON.stringify({ title: "被改" }) : undefined,
+        },
+        env
+      );
+      expect(res.status, method).toBe(404);
+      expect(await res.json(), method).toEqual({ error: "NOT_FOUND" });
+
+      // 脏行在库中存活且未被改动（DELETE 没删掉它，PATCH 没改掉它）
+      const row = await convRowById("dirty");
+      expect(row, method).not.toBeNull();
+      expect(row?.title, method).toBe("脏行");
+      expect(row?.user_id, method).toBe(other.userId);
+    }
+  );
+
+  it("脏会话行不出现在本成员的会话列表里", async () => {
+    const u = await registerUser(app, env, "conv-dirty-list@example.com");
+    const other = await registerUser(app, env, "conv-dirty-list-owner@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "妈妈");
+    await seedConversation({ id: "dirty", memberId: m, userId: other.userId, title: "脏行" });
+    await seedConversation({ id: "mine", memberId: m, userId: u.userId, title: "我的" });
+
+    const res = await app.request(convBase(m), { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(200);
+    const list = await res.json<{ id: string }[]>();
+    expect(list.map((x) => x.id)).toEqual(["mine"]);
+  });
+});
+
+// ============ 守卫单测：与路由层的冗余谓词解耦 ============
+// 探针应用的 handler 自身不做任何 D1 查询，只回显守卫写入的 conversationId。
+// 因此本组用例的结果**只**由 requireConversationAccess 的三个谓词决定——
+// 真实路由里那层同样带 member_id/user_id 的查询无法替它兜底。
+// 规格 3.2 要求四道防线「逐层独立」，这组用例就是守卫这一层的独立证据。
+const probe = new Hono<AppEnv>();
+probe.use("/api/members/*", requireAuth);
+probe.get(
+  "/api/members/:memberId/conversations/:conversationId",
+  requireMemberAccess,
+  requireConversationAccess,
+  (c) => c.json({ ok: true, conversation_id: c.get("conversationId") }, 200)
+);
+
+describe("requireConversationAccess 守卫（探针应用，无路由层二次查询）", () => {
+  it("三条件全部匹配时放行并写入可信 conversationId", async () => {
+    const u = await registerUser(app, env, "guard-ok@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "妈妈");
+    await seedConversation({ id: "good", memberId: m, userId: u.userId, title: "自己的" });
+
+    const res = await probe.request(`${convBase(m)}/good`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, conversation_id: "good" });
+  });
+
+  it("member_id 匹配但 user_id 属于他人 → 守卫自身 404（钉住 user_id 谓词）", async () => {
+    const u = await registerUser(app, env, "guard-dirty-user@example.com");
+    const other = await registerUser(app, env, "guard-dirty-owner@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "妈妈");
+    await seedConversation({ id: "dirty", memberId: m, userId: other.userId, title: "脏行" });
+
+    const res = await probe.request(`${convBase(m)}/dirty`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+  });
+
+  it("user_id 匹配但会话属于另一个成员 → 守卫自身 404（钉住 member_id 谓词）", async () => {
+    const u = await registerUser(app, env, "guard-cross-member@example.com");
+    const a = await createMemberFor(app, env, u.cookie, "成员A");
+    const b = await createMemberFor(app, env, u.cookie, "成员B");
+    await seedConversation({ id: "conv-a", memberId: a, userId: u.userId, title: "A的" });
+
+    const res = await probe.request(`${convBase(b)}/conv-a`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+  });
+
+  it("conversationId 不存在 → 守卫自身 404（钉住 id 谓词）", async () => {
+    const u = await registerUser(app, env, "guard-missing@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "妈妈");
+
+    const res = await probe.request(`${convBase(m)}/nope`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+  });
 });
 
 // ============ 列表 ============
@@ -362,6 +520,18 @@ describe("会话详情", () => {
       });
     }
 
+    // 脏消息行：conversation_id 正确，但 member_id 指向另一个成员。detail 的
+    // `AND member_id = ?` 二次过滤必须把它排除——否则会把别的成员的内容读进本会话。
+    const otherMember = await createMemberFor(app, env, u.cookie, "另一个成员");
+    await seedMessage({
+      id: "z-dirty",
+      conversationId: "c-hist",
+      memberId: otherMember,
+      role: "assistant",
+      content: "串档内容",
+      createdAt: 99999,
+    });
+
     const res = await app.request(`${convBase(m)}/c-hist`, { headers: { cookie: u.cookie } }, env);
     expect(res.status).toBe(200);
     const body = await res.json<{
@@ -384,6 +554,9 @@ describe("会话详情", () => {
     expect(body.member_id).toBe(m);
     expect(body.message_count).toBe(rounds * 2);
     expect(body.messages).toHaveLength(rounds * 2);
+    // 脏消息既不出现在 messages 里，也不被 message_count 计入——两处口径一致。
+    expect(body.messages.some((x) => x.id === "z-dirty")).toBe(false);
+    expect(body.messages).toHaveLength(body.message_count);
     expect(body.messages[0].content).toBe("问题 0");
     expect(body.messages[body.messages.length - 1].content).toBe(`回答 ${rounds - 1}`);
     // 严格按 created_at 升序
@@ -511,6 +684,38 @@ describe("重命名会话", () => {
     const row = await convRowById("c-r");
     expect(row?.title).toBe("新标题");
     expect(row?.created_at).toBe(100);
+  });
+
+  // updated_at 的语义是「最后活跃时间」（0004 列注释：每次追加消息后刷新，列表按它倒序），
+  // 不是「最后修改时间」。重命名一个陈旧会话不得把它顶到活跃会话之前。
+  it("重命名不刷新 updated_at，因此不改变列表顺序", async () => {
+    const u = await registerUser(app, env, "conv-rename-3@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "妈妈");
+    await seedConversation({ id: "c-stale", memberId: m, userId: u.userId, title: "三个月前", createdAt: 1000, updatedAt: 1000 });
+    await seedConversation({ id: "c-active", memberId: m, userId: u.userId, title: "今天活跃", createdAt: 2000, updatedAt: 9000 });
+
+    const before = await app.request(convBase(m), { headers: { cookie: u.cookie } }, env);
+    expect((await before.json<{ id: string }[]>()).map((x) => x.id)).toEqual(["c-active", "c-stale"]);
+
+    const patch = await app.request(
+      `${convBase(m)}/c-stale`,
+      {
+        method: "PATCH",
+        headers: { cookie: u.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ title: "改了个名" }),
+      },
+      env
+    );
+    expect(patch.status).toBe(200);
+    expect((await patch.json<{ updated_at: number }>()).updated_at).toBe(1000);
+
+    // updated_at 未被刷新 → 列表顺序不变，陈旧会话没有跳到最前
+    expect((await convRowById("c-stale"))?.updated_at).toBe(1000);
+    const after = await app.request(convBase(m), { headers: { cookie: u.cookie } }, env);
+    expect((await after.json<{ id: string; title: string }[]>()).map((x) => x.id)).toEqual([
+      "c-active",
+      "c-stale",
+    ]);
   });
 
   it("空标题返回 400 VALIDATION 且不改动落库标题", async () => {

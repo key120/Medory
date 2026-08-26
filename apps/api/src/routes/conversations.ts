@@ -101,9 +101,14 @@ function rowToMessage(row: MessageRow): Message {
   };
 }
 
-// 默认标题的日期部分：Worker 请求时刻的 UTC 日历日（YYYY-MM-DD）。
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+// 默认标题的日期部分：Asia/Shanghai 日历日（YYYY-MM-DD）。产品全中文，用户预期本地日历日，
+// 而标题在创建时就不可变地持久化、没有后续纠正机会；直接用 UTC 会让每天 00:00–08:00 CST
+// 创建的会话带上前一天的日期（占全天三分之一）。中国不实行夏令时，CST 恒为 UTC+8，
+// 因此固定偏移是精确的——不用 Intl.DateTimeFormat，避免依赖 workerd 的 ICU 表面。
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+function todayInShanghai(): string {
+  return new Date(Date.now() + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10);
 }
 
 // ---- 列表：仅当前成员，按 updated_at 倒序（对应 idx_conversations_member）----
@@ -121,7 +126,12 @@ conversations.get("/", requireMemberAccess, async (c) => {
 
 // ---- 创建：只从 body 读 title；成员身份全部来自可信 context ----
 conversations.post("/", requireMemberAccess, async (c) => {
-  const parsed = createConversationSchema.safeParse(await c.req.json().catch(() => null));
+  // createConversationSchema 全部字段可选，"完全不带 body" 正是「用默认标题新建」的合法语义
+  // （前端 api.post(url) 在 body === undefined 时既不发 body 也不发 content-type）。
+  // 必须把「没有 body」与「body 畸形」分开：前者视为 {}，后者仍是 400。
+  // 不能只靠 c.req.json().catch(() => null)——它对无 body 请求同样抛 SyntaxError。
+  const raw = c.req.raw.body === null ? {} : await c.req.json().catch(() => null);
+  const parsed = createConversationSchema.safeParse(raw);
   if (!parsed.success) return c.json({ error: "VALIDATION", details: parsed.error.flatten() }, 400);
 
   const memberId = c.get("memberId");
@@ -134,7 +144,7 @@ conversations.post("/", requireMemberAccess, async (c) => {
   if (!member) return c.json({ error: "NOT_FOUND" }, 404);
 
   // conversations.title 是 NOT NULL，而 createConversationSchema.title 可选 → 缺省必须在这里补齐。
-  const title = parsed.data.title ?? `与${member.name}的会话 · ${todayIso()}`;
+  const title = parsed.data.title ?? `与${member.name}的会话 · ${todayInShanghai()}`;
   const id = crypto.randomUUID();
   const now = Date.now();
   await c.env.DB.prepare(
@@ -192,7 +202,10 @@ conversations.get("/:conversationId", requireMemberAccess, requireConversationAc
   );
 });
 
-// ---- 重命名：只改 title；updated_at 同步刷新（行发生了变更）----
+// ---- 重命名：只改 title ----
+// 刻意不动 updated_at：它的语义是「最后活跃时间」（0004 的列注释：每次追加消息后刷新，
+// 列表按它倒序），列表排序依赖它。若在这里刷新，三个月前的会话改个名就会跳到今天活跃会话之前。
+// updated_at 的唯一写入方是任务 7 的消息追加。
 conversations.patch("/:conversationId", requireMemberAccess, requireConversationAccess, async (c) => {
   const parsed = renameConversationSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: "VALIDATION", details: parsed.error.flatten() }, 400);
@@ -201,12 +214,13 @@ conversations.patch("/:conversationId", requireMemberAccess, requireConversation
   const memberId = c.get("memberId");
   const userId = c.get("userId");
   const updated = await c.env.DB.prepare(
-    `UPDATE conversations SET title = ?, updated_at = ?
+    `UPDATE conversations SET title = ?
      WHERE id = ? AND member_id = ? AND user_id = ?`
   )
-    .bind(parsed.data.title, Date.now(), conversationId, memberId, userId)
+    .bind(parsed.data.title, conversationId, memberId, userId)
     .run();
   // 守卫已确认归属；这里再确认确实命中一行，否则 fail closed 而不是假成功。
+  // 纯标题 UPDATE 命中时 meta.changes 仍为 1，该检查不受影响。
   if (!updated.meta.changes) return c.json({ error: "NOT_FOUND" }, 404);
 
   const row = await c.env.DB.prepare(
