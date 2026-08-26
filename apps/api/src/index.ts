@@ -5,6 +5,7 @@ import { auth } from "./routes/auth";
 import { members } from "./routes/members";
 import { documents } from "./routes/documents";
 import { documentEvents } from "./routes/document-events";
+import { conversations } from "./routes/conversations";
 import { requireAuth } from "./middleware/require-auth";
 import { handleParseQueue } from "./queue";
 
@@ -27,6 +28,11 @@ app.route("/api/members", members);
 // SSE 必须先注册：否则 /events 会被 documents 的 /:docId 通配详情路由吞掉（docId="events" → 404）。
 app.route("/api/members/:memberId/documents", documentEvents);
 app.route("/api/members/:memberId/documents", documents);
+
+// 会话子应用同样挂在成员之下：requireAuth（/api/members/* 已覆盖）→
+// conversations 各路由首层 requireMemberAccess → 需要 :conversationId 的再叠加
+// requireConversationAccess。路径均相对成员（/、/:conversationId），memberId 由挂载前缀注入。
+app.route("/api/members/:memberId/conversations", conversations);
 
 // 同一个 Worker 既是 HTTP 入口也是 Queue consumer。app.fetch 本身即合法 handler，
 // 不要 .bind(app)（Hono 官方组合示例即 fetch: app.fetch）。route/use 全部装配完毕后再建对象。

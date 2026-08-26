@@ -46,10 +46,11 @@ export interface Env {
 
 /** Hono context 变量：由中间件写入，下游只读取。 */
 export interface AppVariables {
-  userId: string;      // requireAuth 写入（来自 JWT sub）
-  user: UserPublic;    // requireAuth 写入
-  memberId: string;    // requireMemberAccess 写入（禁止从 body/query 取）
-  docId: string;       // requireDocumentAccess 写入（同样禁止从 body/query 取）
+  userId: string;         // requireAuth 写入（来自 JWT sub）
+  user: UserPublic;       // requireAuth 写入
+  memberId: string;       // requireMemberAccess 写入（禁止从 body/query 取）
+  docId: string;          // requireDocumentAccess 写入（同样禁止从 body/query 取）
+  conversationId: string; // requireConversationAccess 写入（同样禁止从 body/query 取）
 }
 
 /** 全项目统一的 Hono 泛型参数 */
