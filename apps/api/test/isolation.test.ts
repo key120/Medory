@@ -1,18 +1,38 @@
 import { env, applyD1Migrations } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { app } from "../src/index";
+import type { ChatStreamEvent } from "@medory/shared";
 import { registerUser, seedPendingDocument } from "./helpers";
 import { FakeLLMProvider, createFakeVectorIndex, type FakeVectorIndex } from "./fakes";
 import { CrossMemberLeakError, retrieve } from "../src/services/retrieval";
+import { runChatTurn } from "../src/routes/chat";
+import type { ChatTurnSink } from "../src/routes/chat";
+import type { ChatRouteDeps } from "../src/types";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
+
+// 会话/消息红线（15–17）的公共依赖：离线 fake，绝不真实外呼。每条用例前重建保证互不串扰。
+let redLineProvider: FakeLLMProvider;
+let redLineIndex: FakeVectorIndex;
+function injectChatDeps(): ChatRouteDeps {
+  const deps: ChatRouteDeps = {
+    db: env.DB,
+    index: redLineIndex,
+    provider: redLineProvider,
+    clock: () => Date.now(),
+  };
+  Object.assign(env, { CHAT_ROUTE_DEPS: deps });
+  return deps;
+}
+
 beforeEach(async () => {
-  // 子→父顺序清 D1（document_facts/chunks → documents → members → users），并整桶清空 R2；
+  // 子→父顺序清 D1：messages/conversations 显式清（会话表的级联清理不作为其他用例的
+  // 隐含前置），再 document_facts/chunks → documents → members → users；并整桶清空 R2；
   // 否则文档类用例重复执行会互相污染。D1 exec 要求每条语句单独一行。
   await env.DB.exec(
-    "DELETE FROM document_facts;\nDELETE FROM chunks;\nDELETE FROM documents;\nDELETE FROM members;\nDELETE FROM users;",
+    "DELETE FROM messages;\nDELETE FROM conversations;\nDELETE FROM document_facts;\nDELETE FROM chunks;\nDELETE FROM documents;\nDELETE FROM members;\nDELETE FROM users;",
   );
   let cursor: string | undefined;
   do {
@@ -20,6 +40,9 @@ beforeEach(async () => {
     if (page.objects.length) await env.BUCKET.delete(page.objects.map((item) => item.key));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
+  redLineProvider = new FakeLLMProvider();
+  redLineIndex = createFakeVectorIndex();
+  injectChatDeps();
 });
 
 async function createMemberFor(cookie: string, name: string): Promise<string> {
@@ -451,5 +474,177 @@ describe("检索隔离红线", () => {
     expect(result.chunks).toEqual([]);
     expect(result.hasPersonalData).toBe(false);
     expect(JSON.stringify(result)).not.toContain("160/100");
+  });
+});
+
+// 第 2 道防线的会话延伸 + assistant 写入侧的最终成员谓词钉子（任务 7）。
+// HTTP 层的守卫冗余会掩盖守卫自身失效（CLAUDE.md「静默盲区」），因此除路由级用例外，
+// 红线16 直接以 mismatched 入参调用 runChatTurn——模拟上层全部失守时最后一道谓词仍 fail closed。
+describe("会话问答隔离红线（任务 7）", () => {
+  /** 收集事件的最小 sink；Service 级用例直接喂数组。 */
+  function collectingSink(events: ChatStreamEvent[]): ChatTurnSink {
+    return async (event) => {
+      events.push(event);
+    };
+  }
+
+  async function messageCount(memberId: string): Promise<number> {
+    const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE member_id = ?")
+      .bind(memberId)
+      .first<{ n: number }>();
+    return row?.n ?? -1;
+  }
+
+  async function assistantCount(memberId: string): Promise<number> {
+    const row = await env.DB
+      .prepare("SELECT COUNT(*) AS n FROM messages WHERE member_id = ? AND role = 'assistant'")
+      .bind(memberId)
+      .first<{ n: number }>();
+    return row?.n ?? -1;
+  }
+
+  it("红线15：同一用户拿成员 B 的 URL 够成员 A 的会话 → 404，检索与模型零调用、零行写入", async () => {
+    const user = await registerUser(app, env, "chat-cross-member@example.com");
+    const a = await createMemberFor(user.cookie, "成员A");
+    const b = await createMemberFor(user.cookie, "成员B");
+    await env.DB.prepare(
+      "INSERT INTO conversations (id, member_id, user_id, title, created_at, updated_at) VALUES ('conv-a', ?, ?, '标题', 1, 1)"
+    )
+      .bind(a, user.userId)
+      .run();
+
+    const res = await app.request(
+      `/api/members/${b}/conversations/conv-a/messages`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: user.cookie },
+        body: JSON.stringify({ content: "问题" }),
+      },
+      env
+    );
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" }); // 404 是普通 JSON：json() 即完整消费
+
+    // 守卫在流启动之前拦截：无 embedding、无对话补全、任何成员名下都没有新消息行
+    expect(redLineProvider.embedCalls).toEqual([]);
+    expect(redLineProvider.chatStreamCalls).toEqual([]);
+    expect(await messageCount(a)).toBe(0);
+    expect(await messageCount(b)).toBe(0);
+  });
+
+  it("红线16：memberId/conversationId 归属错位直入编排（上层全失守的模拟）→ CONVERSATION_GONE，绝不产生脏 assistant/user 行，绝不调模型", async () => {
+    const user = await registerUser(app, env, "chat-service-mismatch@example.com");
+    const a = await createMemberFor(user.cookie, "成员A");
+    const b = await createMemberFor(user.cookie, "成员B");
+    // 会话真实属于成员 A（user_id 正确）；调用方却声明自己在为成员 B 服务。
+    const seededUpdatedAt = 12345;
+    await env.DB.prepare(
+      "INSERT INTO conversations (id, member_id, user_id, title, created_at, updated_at) VALUES ('conv-of-a', ?, ?, '标题', 1, ?)"
+    )
+      .bind(a, user.userId, seededUpdatedAt)
+      .run();
+    redLineProvider.chatStreamResults = [[{ type: "done", model: "fake-chat" }]];
+
+    const events: ChatStreamEvent[] = [];
+    await runChatTurn(injectChatDeps(), {
+      memberId: b,
+      userId: user.userId,
+      conversationId: "conv-of-a",
+      question: "检查",
+    }, collectingSink(events));
+
+    // 最终 UPDATE（id+member_id+user_id 三条件）必须 0 命中：只发错误事件收流。
+    expect(events.at(-1)).toEqual({ type: "error", code: "CONVERSATION_GONE" });
+    expect(events.some((e) => e.type === "message-complete")).toBe(false);
+    // 成员 A 的会话原封不动（updated_at 未被错位刷新），成员 B 名下没有凭空出现的消息，
+    // A 的会话里更没有挂着 B 名义（或 A 名义）的脏行——三条断言共同杀死「移除最终成员谓词」变异。
+    const convRow = await env.DB
+      .prepare("SELECT member_id, user_id, updated_at FROM conversations WHERE id = 'conv-of-a'")
+      .first<{ member_id: string; user_id: string; updated_at: number }>();
+    expect(convRow?.updated_at).toBe(seededUpdatedAt);
+    expect(convRow?.member_id).toBe(a);
+    expect(await messageCount(b)).toBe(0);
+    expect(await messageCount(a)).toBe(0);
+    // 隔离失败发生在所有模型调用之前：一次 embedding、一次补全都不得发生
+    expect(redLineProvider.embedCalls).toEqual([]);
+    expect(redLineProvider.chatStreamCalls).toEqual([]);
+  });
+
+  it("红线17：流中途会话成员被改指他人（脏行注入模拟）→ finalize 三条件不命中，绝不写 assistant", async () => {
+    // 杀手用例：对应「移除 finalize UPDATE 的成员谓词」变异。touch 与 finalize 同谓词，
+    // 单看任何一处的先前命中都无法暴露另一处——只有让归属在两处之间被掉包，成员谓词才可观测。
+    const user = await registerUser(app, env, "chat-finalize-predicate@example.com");
+    const a = await createMemberFor(user.cookie, "成员A");
+    const b = await createMemberFor(user.cookie, "成员B");
+    await env.DB.prepare(
+      "INSERT INTO conversations (id, member_id, user_id, title, created_at, updated_at) VALUES ('conv-steal', ?, ?, '标题', 1, 1)"
+    )
+      .bind(a, user.userId)
+      .run();
+    redLineProvider.chatStreamResults = [
+      [
+        { type: "token", delta: "片段1" },
+        { type: "token", delta: "片段2" },
+        { type: "done", model: "fake-chat" },
+      ],
+    ];
+
+    const events: ChatStreamEvent[] = [];
+    let stoleOwnership = false;
+    await runChatTurn(injectChatDeps(), {
+      memberId: a,
+      userId: user.userId,
+      conversationId: "conv-steal",
+      question: "检查",
+    }, async (event) => {
+      // 第一个 token 到达时尚未 finalize：此刻把会话偷渡给成员 B（直接 SQL 模拟无法经 API 制造的脏状态）
+      if (!stoleOwnership && event.type === "token") {
+        stoleOwnership = true;
+        await env.DB.prepare("UPDATE conversations SET member_id = ? WHERE id = 'conv-steal'").bind(b).run();
+      }
+      events.push(event);
+    });
+    expect(stoleOwnership).toBe(true); // 手术必须真的发生，否则杀手本身失效
+
+    expect(events.at(-1)).toEqual({ type: "error", code: "CONVERSATION_GONE" });
+    expect(events.some((e) => e.type === "message-complete")).toBe(false);
+    // 任一成员名下都绝不残留 assistant 行；A 名下只允许流开始前合法写入的那条 user 行。
+    // （变异下的错误结局：assistant 以 A 的名义写进已被改指 B 的会话 → complete 出现且计数翻倍。）
+    expect(await assistantCount(a)).toBe(0);
+    expect(await assistantCount(b)).toBe(0);
+    expect(await messageCount(a)).toBe(1); // 仅 user 行
+    expect(await messageCount(b)).toBe(0);
+    const row = await env.DB
+      .prepare("SELECT member_id FROM conversations WHERE id = 'conv-steal'")
+      .first<{ member_id: string }>();
+    expect(row?.member_id).toBe(b); // 掉包确实生效过——不是靠没写成而假绿
+  });
+
+  it("红线18：用户 B 拿自己的 cookie 走用户 A 的消息端点 → 404，模型零调用、库零变化", async () => {
+    const owner = await registerUser(app, env, "chat-owner@example.com");
+    const intruder = await registerUser(app, env, "chat-intruder@example.com");
+    const ownerMember = await createMemberFor(owner.cookie, "A的妈妈");
+    await env.DB.prepare(
+      "INSERT INTO conversations (id, member_id, user_id, title, created_at, updated_at) VALUES ('conv-x', ?, ?, '标题', 1, 1)"
+    )
+      .bind(ownerMember, owner.userId)
+      .run();
+
+    const res = await app.request(
+      `/api/members/${ownerMember}/conversations/conv-x/messages`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: intruder.cookie },
+        body: JSON.stringify({ content: "问题" }),
+      },
+      env
+    );
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+
+    expect(redLineProvider.embedCalls).toEqual([]);
+    expect(redLineProvider.chatStreamCalls).toEqual([]);
+    const row = await env.DB.prepare("SELECT updated_at FROM conversations WHERE id = 'conv-x'").first<{ updated_at: number }>();
+    expect(row?.updated_at).toBe(1); // 连活跃时间都没被触碰
   });
 });

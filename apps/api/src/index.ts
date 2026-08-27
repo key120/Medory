@@ -6,6 +6,7 @@ import { members } from "./routes/members";
 import { documents } from "./routes/documents";
 import { documentEvents } from "./routes/document-events";
 import { conversations } from "./routes/conversations";
+import { chat } from "./routes/chat";
 import { requireAuth } from "./middleware/require-auth";
 import { handleParseQueue } from "./queue";
 
@@ -32,6 +33,9 @@ app.route("/api/members/:memberId/documents", documents);
 // 会话子应用同样挂在成员之下：requireAuth（/api/members/* 已覆盖）→
 // conversations 各路由首层 requireMemberAccess → 需要 :conversationId 的再叠加
 // requireConversationAccess。路径均相对成员（/、/:conversationId），memberId 由挂载前缀注入。
+// 消息 SSE（chat.ts，三段式 /:conversationId/messages）按装配纪律注册在会话 CRUD 之前，
+// 与 documentEvents 先于 documents 同一原则：静态子路径绝不落在通配路由之后。
+app.route("/api/members/:memberId/conversations", chat);
 app.route("/api/members/:memberId/conversations", conversations);
 
 // 同一个 Worker 既是 HTTP 入口也是 Queue consumer。app.fetch 本身即合法 handler，

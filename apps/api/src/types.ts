@@ -1,4 +1,6 @@
 import type { UserPublic } from "@medory/shared";
+import type { VectorIndex } from "./services/vector-index";
+import type { LLMProvider } from "./services/llm/types";
 
 /** Queue 消息契约：只带服务端已验证过的可信 id。 */
 export interface ParseMessage {
@@ -6,6 +8,19 @@ export interface ParseMessage {
   member_id: string;
   user_id: string;
   parse_generation: number;
+}
+
+/**
+ * POST /:conversationId/messages 问答主链路的可注入依赖（brief 步骤 5）。
+ * 生产装配走 createChatRouteDeps(env)；测试注入 fake provider/index 与可控 clock。
+ * db/index/provider/clock 四者同层给出，路由与编排不得绕开它直连 env 其他绑定。
+ */
+export interface ChatRouteDeps {
+  db: D1Database;
+  index: VectorIndex;
+  provider: LLMProvider;
+  /** created_at / updated_at 的时间源；生产为 Date.now，测试固定或推进时钟。 */
+  clock: () => number;
 }
 
 /** Worker 运行时绑定。业务代码只通过 Env 访问基础设施。 */
@@ -42,6 +57,13 @@ export interface Env {
   CHAT_API_KEY?: string;
   VISION_API_KEY?: string;
   EMBED_API_KEY?: string;
+
+  /**
+   * 会话问答路由的依赖注入点：生产为 undefined（路由用 createChatRouteDeps 自组装），
+   * 测试通过 Object.assign(env, { CHAT_ROUTE_DEPS }) 覆盖为 fake——与既有 VECTORIZE
+   * 绑定覆盖同一手法。绝不读取 body/query 之类的不可信来源构造依赖。
+   */
+  CHAT_ROUTE_DEPS?: ChatRouteDeps;
 }
 
 /** Hono context 变量：由中间件写入，下游只读取。 */

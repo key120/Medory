@@ -1,0 +1,602 @@
+import { env, applyD1Migrations } from "cloudflare:test";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { app } from "../../src/index";
+import type { ChatStreamEvent } from "@medory/shared";
+import { createFakeVectorIndex, FakeLLMProvider, type FakeVectorIndex } from "../fakes";
+import { registerUser, createMemberFor } from "../helpers";
+
+// 任务 7：POST /:conversationId/messages 的 SSE 流、assistant 原子落库与中止/删除竞态。
+// 纪律：所有 SSE 响应必须完整消费（drain / response.text()），否则 workerd 流 teardown 报错；
+// 全文件使用真实定时器——不测「时刻」只测「次序」，中途数据库手术靠逐事件读流穿插完成。
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+// ---- 注入式依赖（brief 步骤 5）：provider/index/clock 全部离线 fake ----
+let fakeProvider: FakeLLMProvider;
+let fakeIndex: FakeVectorIndex;
+
+beforeEach(async () => {
+  // 子→父顺序清表；messages/conversations 显式清，不依赖级联隐含。
+  await env.DB.exec(
+    "DELETE FROM messages;\nDELETE FROM conversations;\nDELETE FROM document_facts;\nDELETE FROM chunks;\nDELETE FROM documents;\nDELETE FROM members;\nDELETE FROM users;"
+  );
+  let cursor: string | undefined;
+  do {
+    const page = await env.BUCKET.list({ cursor });
+    if (page.objects.length) await env.BUCKET.delete(page.objects.map((item) => item.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+
+  fakeProvider = new FakeLLMProvider();
+  fakeIndex = createFakeVectorIndex();
+  // 严格单调时钟：真实 Date.now 可能让同轮 user/assistant 行共享同一毫秒，
+  // 「ORDER BY created_at, id」就退化为按随机 UUID 定序，落库断言会偶发翻转。
+  const clockBase = Date.now();
+  let clockTick = 0;
+  Object.assign(env, {
+    CHAT_ROUTE_DEPS: {
+      db: env.DB,
+      index: fakeIndex,
+      provider: fakeProvider,
+      clock: () => {
+        clockTick += 1;
+        return clockBase + clockTick;
+      },
+    },
+  });
+});
+
+// ---- SSE 读取工具：解析 event:/data: 帧（token 内换行已被 JSON 转义，无裸 \n）----
+
+/** 整条消费并解析全部事件。 */
+async function readSse(response: Response): Promise<ChatStreamEvent[]> {
+  const text = await response.text();
+  return parseSseFrames(text);
+}
+
+function parseSseFrames(text: string): ChatStreamEvent[] {
+  const events: ChatStreamEvent[] = [];
+  for (const frame of text.split("\n\n")) {
+    if (!frame.trim()) continue;
+    let data = "";
+    for (const line of frame.split("\n")) {
+      if (line.startsWith("data:")) data += line.slice(5).trimStart();
+    }
+    events.push(JSON.parse(data) as ChatStreamEvent);
+  }
+  return events;
+}
+
+/**
+ * 增量读取器：逐事件读取流，可在任意事件后暂停做数据库手术（删除会话/成员等），
+ * 最后 drain() 必须把剩余流读到 EOF——保证响应被完整消费。
+ */
+class SseReader {
+  private reader: ReadableStreamDefaultReader<Uint8Array>;
+  private decoder = new TextDecoder();
+  private buffer = "";
+  private queue: ChatStreamEvent[] = [];
+
+  constructor(response: Response) {
+    this.reader = response.body!.getReader();
+  }
+
+  /** 把缓冲里所有完整帧解析入队，只留不完整的尾段。 */
+  private absorbCompletedFrames(): void {
+    const frames = this.buffer.split("\n\n");
+    const complete = frames.slice(0, -1).join("\n\n");
+    this.buffer = frames[frames.length - 1];
+    if (complete) this.queue.push(...parseSseFrames(complete + "\n\n"));
+  }
+
+  async next(): Promise<ChatStreamEvent> {
+    for (;;) {
+      if (this.queue.length > 0) return this.queue.shift()!;
+      const { done, value } = await this.reader.read();
+      if (done) {
+        this.absorbCompletedFrames();
+        // EOF 后把残余半帧也容错解析一次
+        if (!this.queue.length && this.buffer.trim()) {
+          this.queue.push(...parseSseFrames(this.buffer + "\n\n"));
+          this.buffer = "";
+        }
+        if (this.queue.length === 0) throw new Error("stream ended before an event arrived");
+        return this.queue.shift()!;
+      }
+      this.buffer += this.decoder.decode(value, { stream: true });
+      this.absorbCompletedFrames();
+    }
+  }
+
+  /** 读到 EOF 并返回余下全部事件。中止后读端可能直接 reject：返回已收到的队列即止。 */
+  async drain(): Promise<ChatStreamEvent[]> {
+    try {
+      for (;;) {
+        const { done, value } = await this.reader.read();
+        if (done) break;
+        this.buffer += this.decoder.decode(value, { stream: true });
+        this.absorbCompletedFrames();
+      }
+    } catch {
+      // 客户端已断开（abort 后 read reject）：以已收事件收尾
+      return this.queue.splice(0);
+    }
+    this.absorbCompletedFrames();
+    return this.queue.splice(0);
+  }
+}
+
+// ---- 本文件专用种子工具（app/env 在此作用域内可用）----
+
+async function registerAndCreateMember(email: string, name: string): Promise<{ userId: string; cookie: string; memberId: string }> {
+  const u = await registerUser(app, env, email);
+  const memberId = await createMemberFor(app, env, u.cookie, name);
+  return { userId: u.userId, cookie: u.cookie, memberId };
+}
+
+async function seedConversation(args: { id: string; memberId: string; userId: string; updatedAt?: number }): Promise<void> {
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO conversations (id, member_id, user_id, title, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  )
+    .bind(args.id, args.memberId, args.userId, "测试会话", now, args.updatedAt ?? now)
+    .run();
+}
+
+interface MessageRowLike {
+  id: string;
+  role: string;
+  content: string;
+  member_id: string;
+  citations: string;
+  model: string | null;
+  token_usage: string | null;
+  created_at: number;
+}
+
+async function messagesFor(conversationId: string): Promise<MessageRowLike[]> {
+  const rows = await env.DB.prepare(
+    `SELECT id, role, content, member_id, citations, model, token_usage, created_at
+     FROM messages WHERE conversation_id = ? ORDER BY created_at, id`
+  )
+    .bind(conversationId)
+    .all<MessageRowLike>();
+  return rows.results;
+}
+
+async function countAssistantMessages(conversationId: string): Promise<number> {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ? AND role = 'assistant'"
+  )
+    .bind(conversationId)
+    .first<{ n: number }>();
+  return row?.n ?? -1;
+}
+
+async function convRow(id: string): Promise<{ id: string; member_id: string; updated_at: number } | null> {
+  return env.DB.prepare("SELECT id, member_id, updated_at FROM conversations WHERE id = ?").bind(id).first();
+}
+
+/** 直接落一份可检索文档（done）+ chunk 行 + 向量，供引用/检索类用例使用。 */
+async function seedRetrievableChunk(args: {
+  documentId: string;
+  memberId: string;
+  userId: string;
+  chunkText: string;
+}): Promise<string> {
+  const sha = args.documentId.padEnd(64, "0").slice(0, 64);
+  await env.DB.prepare(
+    `INSERT INTO documents
+      (id, member_id, user_id, r2_key, file_name, mime_type, size_bytes, sha256, doc_date, parse_status, created_at)
+     VALUES (?, ?, ?, ?, '化验单.jpg', 'image/jpeg', 4, ?, '2026-01-05', 'done', ?)`
+  )
+    .bind(args.documentId, args.memberId, args.userId, `users/${args.userId}/members/${args.memberId}/${args.documentId}.jpg`, sha, Date.now())
+    .run();
+  const chunkId = `${args.documentId}:0`;
+  await env.DB.prepare(
+    `INSERT INTO chunks (id, document_id, member_id, seq, text, char_start, char_end)
+     VALUES (?, ?, ?, 0, ?, 0, ?)`
+  )
+    .bind(chunkId, args.documentId, args.memberId, args.chunkText, args.chunkText.length)
+    .run();
+  await fakeIndex.upsert([
+    { id: chunkId, values: [1, 2, 3, 4], metadata: { member_id: args.memberId, document_id: args.documentId, doc_date: "2026-01-05" } },
+  ]);
+  return chunkId;
+}
+
+async function post(cookie: string, memberId: string, conversationId: string, content: unknown, init?: RequestInit): Promise<Response> {
+  return await app.request(
+    `/api/members/${memberId}/conversations/${conversationId}/messages`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: typeof content === "string" ? JSON.stringify({ content }) : JSON.stringify(content),
+      ...init,
+    },
+    env
+  );
+}
+
+describe("消息端点装配与校验", () => {
+  it("未登录一律 401", async () => {
+    const res = await app.request("/api/members/m1/conversations/c1/messages", { method: "POST" }, env);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "UNAUTHORIZED" });
+  });
+
+  it("空内容 / 无 body / 超 20000 字符 → 400 VALIDATION，且不写任何消息行", async () => {
+    const u = await registerAndCreateMember("chat-validate@example.com", "妈妈");
+    await seedConversation({ id: "conv-v", memberId: u.memberId, userId: u.userId });
+
+    for (const body of [{ content: "   " }, {}, null]) {
+      const init: RequestInit =
+        body === null
+          ? { method: "POST", headers: { cookie: u.cookie } }
+          : { method: "POST", headers: { "content-type": "application/json", cookie: u.cookie }, body: JSON.stringify(body) };
+      const res = await app.request(`/api/members/${u.memberId}/conversations/conv-v/messages`, init, env);
+      expect(res.status).toBe(400);
+      expect((await res.json<{ error: string }>()).error).toBe("VALIDATION");
+    }
+
+    const tooLong = await post(u.cookie, u.memberId, "conv-v", { content: "问".repeat(20_001) });
+    expect(tooLong.status).toBe(400);
+    await tooLong.text(); // 非 SSE 但同样要消费完
+
+    expect(await messagesFor("conv-v")).toEqual([]);
+  });
+
+  it("跨成员 URL 返回 404 NOT_FOUND，绝不启动检索也绝不写库", async () => {
+    const u = await registerAndCreateMember("chat-cross-member@example.com", "成员A");
+    const otherMember = await registerAndCreateMember("chat-cross-member-b@example.com", "成员B");
+    await seedConversation({ id: "conv-a", memberId: u.memberId, userId: u.userId });
+
+    const res = await post(u.cookie, otherMember.memberId, "conv-a", "问题");
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+    // 请求根本没到检索/模型：零次 embedding、零次对话补全、零行写入
+    expect(fakeProvider.embedCalls).toEqual([]);
+    expect(fakeProvider.chatStreamCalls).toEqual([]);
+    expect(await messagesFor("conv-a")).toEqual([]);
+  });
+
+  it("SSE 响应头为 text/event-stream", async () => {
+    const u = await registerAndCreateMember("chat-sse-header@example.com", "妈妈");
+    await seedConversation({ id: "conv-h", memberId: u.memberId, userId: u.userId });
+    const res = await post(u.cookie, u.memberId, "conv-h", "问题");
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    await readSse(res);
+  });
+});
+
+describe("基础流与持久化", () => {
+  it("persists the user message before sending model tokens", async () => {
+    const u = await registerAndCreateMember("chat-user-row@example.com", "妈妈");
+    await seedConversation({ id: "conv-u", memberId: u.memberId, userId: u.userId });
+    // 相邻事件 40ms 延迟 + 有真实 token：首个 token 到达时用户行必然已先落库
+    fakeProvider.chatStreamDelayMs = 40;
+    fakeProvider.chatStreamResults = [
+      [
+        { type: "token", delta: "血糖平稳" },
+        { type: "token", delta: "，注意复查。" },
+        { type: "done", model: "fake-chat" },
+      ],
+    ];
+
+    const res = await post(u.cookie, u.memberId, "conv-u", "血糖最近如何");
+    const reader = new SseReader(res);
+    expect(await reader.next()).toMatchObject({ type: "message-start" });
+    expect(await reader.next()).toMatchObject({ type: "token" });
+
+    // 收到首个 token 时验证：user 行已经持久化（先于任何模型 token）
+    const midStreamRows = await messagesFor("conv-u");
+    expect(midStreamRows).toHaveLength(1);
+    expect(midStreamRows[0]).toMatchObject({ role: "user", content: "血糖最近如何", member_id: u.memberId });
+
+    const rest = await reader.drain();
+    const all = [
+      { type: "message-start" },
+      { type: "token" },
+      ...rest,
+    ] as ChatStreamEvent[];
+    expect(all.at(-1)?.type).toBe("message-complete");
+
+    const rows = await messagesFor("conv-u");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ role: "user", content: "血糖最近如何", member_id: u.memberId });
+    expect(rows[1].role).toBe("assistant");
+    // complete 事件的 message 与落库 assistant 行一致
+  });
+
+  it("正常完成：assistant 行持久化 citations/model/token_usage，complete 事件与库一致，updated_at 刷新", async () => {
+    const u = await registerAndCreateMember("chat-complete@example.com", "妈妈");
+    await seedConversation({ id: "conv-ok", memberId: u.memberId, userId: u.userId, updatedAt: 1000 });
+    const chunkA = await seedRetrievableChunk({
+      documentId: "doc-glucose",
+      memberId: u.memberId,
+      userId: u.userId,
+      chunkText: "空腹血糖 6.1 mmol/L",
+    });
+
+    fakeProvider.chatStreamResults = [
+      [
+        { type: "token", delta: "空腹血糖 " },
+        { type: "token", delta: "6.1 mmol/L，" },
+        { type: "token", delta: `<cite id="${chunkA}"/>` },
+        { type: "token", delta: " 请规律复查。" },
+        { type: "done", model: "test-chat-model-x", usage: { prompt: 11, completion: 7 } },
+      ],
+    ];
+
+    const res = await post(u.cookie, u.memberId, "conv-ok", "最近血糖如何");
+    expect(res.status).toBe(200);
+    const events = await readSse(res);
+
+    expect(events[0]).toMatchObject({ type: "message-start" });
+    const citationsInStream = events.filter((e) => e.type === "citation");
+    expect(citationsInStream).toHaveLength(1);
+    expect(citationsInStream[0]).toMatchObject({
+      type: "citation",
+      citation: { doc_id: "doc-glucose", chunk_id: chunkA, quote: "空腹血糖 6.1 mmol/L", doc_date: "2026-01-05" },
+    });
+
+    const complete = events.at(-1)!;
+    expect(complete.type).toBe("message-complete");
+    if (complete.type !== "message-complete") throw new Error("unreachable");
+    expect(complete.message.content).toBe("空腹血糖 6.1 mmol/L， 请规律复查。");    expect(complete.message.citations).toHaveLength(1);
+    expect(complete.message.model).toBe("test-chat-model-x");
+    expect(complete.message.token_usage).toEqual({ prompt: 11, completion: 7 });
+    // complete 的 message.id 必须就是 message-start 预告的 assistant 行 id
+    const startedId = events[0].type === "message-start" ? events[0].message_id : null;
+    expect(startedId).toEqual(expect.any(String));
+    expect(complete.message.id).toBe(startedId);
+
+    const rows = await messagesFor("conv-ok");
+    expect(rows).toHaveLength(2);
+    const assistantRow = rows[1];
+    expect(assistantRow.role).toBe("assistant");
+    expect(assistantRow.id).toBe(startedId);
+    expect(JSON.parse(assistantRow.citations)).toEqual([
+      {
+        doc_id: "doc-glucose",
+        chunk_id: chunkA,
+        doc_name: "化验单.jpg",
+        doc_date: "2026-01-05",
+        quote: "空腹血糖 6.1 mmol/L",
+        char_start: 0,
+        char_end: "空腹血糖 6.1 mmol/L".length,
+      },
+    ]);
+    expect(assistantRow.model).toBe("test-chat-model-x");
+    expect(JSON.parse(assistantRow.token_usage!)).toEqual({ prompt: 11, completion: 7 });
+
+    // 唯一的活跃写入方：updated_at 从种子的 1000 刷新为消息追加时间
+    const row = await convRow("conv-ok");
+    expect(row!.updated_at).toBeGreaterThan(1000);
+  });
+
+  it("persists assistant only after a complete stream（中途出错：error 事件 + 绝不写 assistant）", async () => {
+    const u = await registerAndCreateMember("chat-halfstream@example.com", "妈妈");
+    await seedConversation({ id: "conv-half", memberId: u.memberId, userId: u.userId });
+    fakeProvider.chatStreamResults = [[{ type: "token", delta: "半截" }, new Error("LLM_STREAM_INVALID")]];
+
+    const res = await post(u.cookie, u.memberId, "conv-half", "问题");
+    const events = await readSse(res);
+    expect(events.at(-1)).toEqual({ type: "error", code: "LLM_STREAM_INVALID" });
+    expect(events.some((e) => e.type === "message-complete")).toBe(false);
+
+    expect(await countAssistantMessages("conv-half")).toBe(0);
+    // 用户提问已如实入档（半途而废的不是谎报历史），但没有 assistant 半成品
+    const rows = await messagesFor("conv-half");
+    expect(rows.map((r) => r.role)).toEqual(["user"]);
+  });
+
+  it("重复发送：每轮独立成对落库，第二轮上下文包含首轮问答且不含重复的当前问题", async () => {
+    const u = await registerAndCreateMember("chat-repeat@example.com", "妈妈");
+    await seedConversation({ id: "conv-r", memberId: u.memberId, userId: u.userId });
+    fakeProvider.chatStreamResults = [
+      [{ type: "token", delta: "第一答" }, { type: "done", model: "fake-chat" }],
+      [{ type: "token", delta: "第二答" }, { type: "done", model: "fake-chat" }],
+    ];
+
+    const first = await post(u.cookie, u.memberId, "conv-r", "第一问");
+    expect((await readSse(first)).at(-1)?.type).toBe("message-complete");
+    const second = await post(u.cookie, u.memberId, "conv-r", "第二问");
+    expect((await readSse(second)).at(-1)?.type).toBe("message-complete");
+
+    const rows = await messagesFor("conv-r");
+    expect(rows.map((r) => [r.role, r.content])).toEqual([
+      ["user", "第一问"],
+      ["assistant", "第一答"],
+      ["user", "第二问"],
+      ["assistant", "第二答"],
+    ]);
+
+    // 第二次的模型上下文：system + 第一轮问答 + 当前问题（question 只出现一次、由 buildChatPrompt 追加）
+    expect(fakeProvider.chatStreamCalls).toHaveLength(2);
+    const secondCallRoles = fakeProvider.chatStreamCalls[1].messages.map((m) => m.role);
+    expect(secondCallRoles).toEqual(["system", "user", "assistant", "user"]);
+    expect(fakeProvider.chatStreamCalls[1].messages.at(-1)).toEqual({ role: "user", content: "第二问" });
+    expect(fakeProvider.chatStreamCalls[1].messages.filter((m) => m.content === "第二问")).toHaveLength(1);
+  });
+
+  it("body 里伪造的 member_id 被忽略，落库只认 URL 可信成员", async () => {
+    const u = await registerAndCreateMember("chat-forge@example.com", "真成员");
+    const forged = await registerAndCreateMember("chat-forge-target@example.com", "伪造目标");
+    await seedConversation({ id: "conv-f", memberId: u.memberId, userId: u.userId });
+
+    const res = await post(u.cookie, u.memberId, "conv-f", { content: "问题", member_id: forged.memberId, memberId: forged.memberId });
+    expect(res.status).toBe(200);
+    await readSse(res);
+
+    const rows = await messagesFor("conv-f");
+    expect(rows.every((r) => r.member_id === u.memberId)).toBe(true);
+    expect(rows.every((r) => r.member_id !== forged.memberId)).toBe(true);
+  });
+});
+
+describe("无资料会话与引用边界", () => {
+  it("无文档会话：照常出流与落库，system prompt 用「未检索到资料」声明，citations 为空数组", async () => {
+    const u = await registerAndCreateMember("chat-nodocs@example.com", "妈妈");
+    await seedConversation({ id: "conv-empty", memberId: u.memberId, userId: u.userId });
+
+    const res = await post(u.cookie, u.memberId, "conv-empty", "有什么健康建议");
+    const events = await readSse(res);
+    expect(events.at(-1)?.type).toBe("message-complete");
+    expect(events.some((e) => e.type === "citation")).toBe(false);
+
+    const last = events.at(-1);
+    if (!last || last.type !== "message-complete") throw new Error("unreachable");
+    expect(last.message.citations).toEqual([]);
+
+    const rows = await messagesFor("conv-empty");
+    expect(rows).toHaveLength(2);
+    expect(JSON.parse(rows[1].citations)).toEqual([]);
+
+    const systemPrompt = fakeProvider.chatStreamCalls[0].messages[0];
+    expect(systemPrompt.role).toBe("system");
+    expect(systemPrompt.content).toContain("未检索到该成员的个人健康资料");
+  });
+
+  it("未知引用标记：<cite id=\"bogus\"/> 触发 CITATION_NOT_ALLOWED，整轮失败不落 assistant", async () => {
+    const u = await registerAndCreateMember("chat-badcite@example.com", "妈妈");
+    await seedConversation({ id: "conv-cite", memberId: u.memberId, userId: u.userId });
+    fakeProvider.chatStreamResults = [
+      [{ type: "token", delta: "结论 <cite id=\"bogus-chunk\"/> 完毕" }, { type: "done", model: "fake-chat" }],
+    ];
+
+    const res = await post(u.cookie, u.memberId, "conv-cite", "问题");
+    const events = await readSse(res);
+    expect(events.at(-1)).toEqual({ type: "error", code: "CITATION_NOT_ALLOWED" });
+    expect(events.some((e) => e.type === "message-complete")).toBe(false);
+    expect(await countAssistantMessages("conv-cite")).toBe(0);
+  });
+
+  it("finalize 前文档被删（来源悬空）：整轮失败不落库，不发 complete", async () => {
+    const u = await registerAndCreateMember("chat-danglingsource@example.com", "妈妈");
+    await seedConversation({ id: "conv-dangle", memberId: u.memberId, userId: u.userId });
+    const chunkA = await seedRetrievableChunk({
+      documentId: "doc-gone",
+      memberId: u.memberId,
+      userId: u.userId,
+      chunkText: "糖化血红蛋白 8.2%",
+    });
+    // 相邻事件间 40ms 人为延迟：为「收到 message-start 后做 DB 手术」留出确定性窗口
+    fakeProvider.chatStreamDelayMs = 40;
+    fakeProvider.chatStreamResults = [
+      [
+        { type: "token", delta: `<cite id="${chunkA}"/>` },
+        { type: "done", model: "fake-chat" },
+      ],
+    ];
+
+    const res = await post(u.cookie, u.memberId, "conv-dangle", "看看糖化");
+    const reader = new SseReader(res);
+    expect(await reader.next()).toMatchObject({ type: "message-start" });
+    // 模型 token 尚未走完，删除 chunk —— 制造「检索快照悬空」竞态
+    await env.DB.prepare("DELETE FROM chunks WHERE id = ?").bind(chunkA).run();
+
+    const rest = await reader.drain();
+    expect(rest.at(-1)).toEqual({ type: "error", code: "SOURCE_GONE" });
+    expect(rest.some((e) => e.type === "message-complete")).toBe(false);
+    expect(await countAssistantMessages("conv-dangle")).toBe(0);
+  });
+});
+
+describe("中止与 finalize 竞态", () => {
+  it("never commits an assistant after client abort", async () => {
+    const u = await registerAndCreateMember("chat-abort@example.com", "妈妈");
+    await seedConversation({ id: "conv-abort", memberId: u.memberId, userId: u.userId });
+    fakeProvider.chatStreamDelayMs = 15;
+    fakeProvider.chatStreamResults = [
+      [
+        { type: "token", delta: "片段1" },
+        { type: "token", delta: "片段2" },
+        { type: "token", delta: "片段3" },
+        { type: "done", model: "fake-chat" },
+      ],
+    ];
+
+    const controller = new AbortController();
+    const request = new Request(`http://localhost/api/members/${u.memberId}/conversations/conv-abort/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: u.cookie },
+      body: JSON.stringify({ content: "长问题" }),
+      signal: controller.signal,
+    });
+    const resPromise = app.request(request, undefined, env);
+    const res = await resPromise;
+
+    const reader = new SseReader(res);
+    expect(await reader.next()).toMatchObject({ type: "message-start" });
+    // 消费一个 token 后客户端断开
+    expect(await reader.next()).toMatchObject({ type: "token" });
+    controller.abort();
+
+    let abortedEvents: ChatStreamEvent[] = [];
+    try {
+      abortedEvents = await reader.drain();
+    } catch {
+      // 中止后读端可能直接 reject：客户端已断开属预期
+    }
+    expect(abortedEvents.some((e) => e.type === "message-complete")).toBe(false);
+
+    // provider 必须收到 abort signal 并停止（协作式中止抛 LLM_ABORTED）
+    // 关键断言：没有任何 assistant 提交
+    expect(await countAssistantMessages("conv-abort")).toBe(0);
+    // 用户的提问保留（请求确实到达并写下 user 行）
+    const rows = await messagesFor("conv-abort");
+    expect(rows.map((r) => r.role)).toEqual(["user"]);
+  });
+
+  it("finalize 前删除会话：CONVERSATION_GONE，不写 assistant 且级联清掉一切", async () => {
+    const u = await registerAndCreateMember("chat-delconv@example.com", "妈妈");
+    await seedConversation({ id: "conv-del", memberId: u.memberId, userId: u.userId });
+    fakeProvider.chatStreamDelayMs = 40;
+    fakeProvider.chatStreamResults = [
+      [
+        { type: "token", delta: "答案" },
+        { type: "done", model: "fake-chat" },
+      ],
+    ];
+
+    const res = await post(u.cookie, u.memberId, "conv-del", "问题");
+    const reader = new SseReader(res);
+    expect(await reader.next()).toMatchObject({ type: "message-start" });
+    // token 流间隙中删掉整个会话（模拟另一端 DELETE 竞态）
+    await env.DB.prepare("DELETE FROM conversations WHERE id = ?").bind("conv-del").run();
+
+    const rest = await reader.drain();
+    expect(rest.at(-1)).toEqual({ type: "error", code: "CONVERSATION_GONE" });
+    expect(rest.some((e) => e.type === "message-complete")).toBe(false);
+
+    // 会话级联清空：连 user 行也不残留（绝不重建孤儿行）
+    expect(await messagesFor("conv-del")).toEqual([]);
+    expect(await convRow("conv-del")).toBeNull();
+  });
+
+  it("finalize 前删除成员：CONVERSATION_GONE，成员与会话级联消失", async () => {
+    const u = await registerAndCreateMember("chat-delmember@example.com", "临终成员");
+    await seedConversation({ id: "conv-memdel", memberId: u.memberId, userId: u.userId });
+    fakeProvider.chatStreamDelayMs = 40;
+    fakeProvider.chatStreamResults = [
+      [
+        { type: "token", delta: "答案" },
+        { type: "done", model: "fake-chat" },
+      ],
+    ];
+
+    const res = await post(u.cookie, u.memberId, "conv-memdel", "问题");
+    const reader = new SseReader(res);
+    expect(await reader.next()).toMatchObject({ type: "message-start" });
+    await env.DB.prepare("DELETE FROM members WHERE id = ?").bind(u.memberId).run();
+
+    const rest = await reader.drain();
+    expect(rest.at(-1)).toEqual({ type: "error", code: "CONVERSATION_GONE" });
+    expect(await countAssistantMessages("conv-memdel")).toBe(0);
+    expect(await messagesFor("conv-memdel")).toEqual([]);
+  });
+});

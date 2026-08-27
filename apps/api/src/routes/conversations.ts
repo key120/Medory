@@ -168,8 +168,9 @@ conversations.post("/", requireMemberAccess, async (c) => {
   );
 });
 
-// 静态子路径必须注册在 /:conversationId 之前（任务 7 会加 /:conversationId/messages，
-// 但那是 :conversationId 的子路径、不与本段冲突）。以下三个端点叠加 requireConversationAccess。
+// 静态子路径必须注册在 /:conversationId 之前。消息 SSE（/:conversationId/messages）由
+// chat.ts 提供，在 index.ts 中挂载于本文件之前——二段通配与其三段子路径互不遮蔽。
+// 以下三个端点叠加 requireConversationAccess。
 
 // ---- 详情：会话摘要 + 全部消息（按 created_at, id 升序，不做 10 轮切片）----
 conversations.get("/:conversationId", requireMemberAccess, requireConversationAccess, async (c) => {
