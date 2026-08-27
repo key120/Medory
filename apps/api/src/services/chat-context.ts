@@ -1,0 +1,109 @@
+import type { MemberDetail, Message } from "@medory/shared";
+import { buildSystemPrompt, type PromptFactGroup } from "../prompts/chat";
+import { buildCitationSources, findCitableChunkId, type CitationSource } from "./citations";
+import type { LLMMessage } from "./llm/types";
+import { CrossMemberLeakError, type RetrievalChunk, type RetrievalFact, type RetrievalResult } from "./retrieval";
+
+// 聊天上下文组装（规格 5.2）：把三层检索结果 + 完整历史压成一次模型调用的 messages，
+// 并给出本轮允许引用的来源白名单。纯函数：不查库、不调模型、不认识 body/query——
+// memberId 只能来自调用方经守卫校验后的 c.get("memberId")。
+
+/**
+ * 每个指标最多注入的最近条数。**必须按指标分组各取 N 条**：retrieve() 返回的 facts 无行数
+ * 上界且按 `fact_date DESC, id` 跨全部 name_norm 排序，对全部 facts 做一次全局截断会在
+ * 多指标趋势问题（「最近血糖和尿酸变化」）里静默吃掉某个指标的整段序列，恰好破坏用户要看的趋势。
+ */
+const FACTS_PER_METRIC = 10;
+
+/** 进入模型上下文的历史轮数（user + assistant 记 1 轮，规格 5.2）；UI 侧仍显示全部历史。 */
+const HISTORY_TURNS = 10;
+const HISTORY_MESSAGE_LIMIT = HISTORY_TURNS * 2;
+
+export type ChatPromptContext = {
+  messages: LLMMessage[];
+  /** 本轮允许引用的来源，键为 chunk_id；交给 parseCitationMarkers 做白名单校验。 */
+  sources: Map<string, CitationSource>;
+  hasPersonalData: boolean;
+};
+
+export interface BuildChatPromptInput {
+  member: MemberDetail;
+  retrieval: RetrievalResult;
+  /** 会话的完整历史（存储与 UI 不截断）；模型上下文只取最近 HISTORY_MESSAGE_LIMIT 条。 */
+  history: Message[];
+  question: string;
+}
+
+/**
+ * 组装前的运行时归属断言：画像、facts、片段与全部历史消息都必须属于当前成员。
+ * 检索层已断言过一轮，这里是独立的第二道——任何一条越界就抛错，不静默过滤、不降级。
+ * 历史消息连窗口外的也校验：一条越界历史意味着调用方的会话归属已被绕过。
+ */
+function assertMemberScope(memberId: string, retrieval: RetrievalResult, history: Message[]): void {
+  if (retrieval.member.id !== memberId) throw new CrossMemberLeakError(memberId, retrieval.member.id);
+  for (const fact of retrieval.facts) {
+    if (fact.member_id !== memberId) throw new CrossMemberLeakError(memberId, fact.member_id);
+  }
+  for (const chunk of retrieval.chunks) {
+    if (chunk.member_id !== memberId) throw new CrossMemberLeakError(memberId, chunk.member_id);
+  }
+  for (const message of history) {
+    if (message.member_id !== memberId) throw new CrossMemberLeakError(memberId, message.member_id);
+  }
+}
+
+/**
+ * 按指标分组并各取最近 FACTS_PER_METRIC 条。行已按 fact_date 倒序，故每组前 N 条即最近 N 条。
+ * 分组键优先用 name_norm；词表未覆盖（name_norm 为 null）时退化为原始 name，避免不同指标
+ * 挤进同一个「null 组」互相截断。
+ */
+function groupFacts(facts: RetrievalFact[], citableChunks: RetrievalChunk[]): PromptFactGroup[] {
+  const groups = new Map<string, PromptFactGroup>();
+  for (const fact of facts) {
+    const key = fact.name_norm ?? `raw:${fact.name}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { name: fact.name, nameNorm: fact.name_norm, entries: [] };
+      groups.set(key, group);
+    }
+    if (group.entries.length >= FACTS_PER_METRIC) continue;
+    group.entries.push({ fact, citeId: findCitableChunkId(fact, citableChunks) });
+  }
+  return [...groups.values()];
+}
+
+/**
+ * 组装一次问答的模型上下文：唯一一条 system message（身份 + 边界 + 画像 + 检索资料）→
+ * 最近 10 轮历史 → 当前问题。返回的 sources 是本轮引用白名单。
+ */
+export function buildChatPrompt(input: BuildChatPromptInput): ChatPromptContext {
+  const { member, retrieval, history, question } = input;
+  assertMemberScope(member.id, retrieval, history);
+
+  const sources = buildCitationSources(member.id, retrieval.chunks);
+  // prompt 只公布真正可引用的片段 id：不给模型看它无法合法引用的来源。
+  const citableChunks = retrieval.chunks.filter((chunk) => sources.has(chunk.chunk_id));
+  const factGroups = groupFacts(retrieval.facts, citableChunks);
+  // 「参考了个人档案」只以真正进入 prompt 的资料为准：命中片段全部构不成合法引用时，
+  // 必须仍走无资料声明，否则模型会在没有任何资料的情况下以为自己看过档案。
+  const hasPersonalData = retrieval.hasPersonalData && (factGroups.length > 0 || citableChunks.length > 0);
+
+  const messages: LLMMessage[] = [
+    {
+      role: "system",
+      content: buildSystemPrompt({
+        member,
+        factGroups,
+        chunks: citableChunks,
+        hasPersonalData,
+      }),
+    },
+  ];
+  // slice 不改动入参：历史的存储与 UI 展示始终是完整的（规格 5.2「UI 显示 ≠ 模型上下文」）。
+  for (const message of history.slice(-HISTORY_MESSAGE_LIMIT)) {
+    messages.push({ role: message.role, content: message.content });
+  }
+  messages.push({ role: "user", content: question });
+
+  return { messages, sources, hasPersonalData };
+}
