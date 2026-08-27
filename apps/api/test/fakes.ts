@@ -1,5 +1,5 @@
 import type { QueriedVectorMetadata, StoredVector, VectorIndex } from "../src/services/vector-index";
-import type { ChatOptions, LLMMessage, LLMProvider, VisionInput } from "../src/services/llm/types";
+import type { ChatOptions, ChatStreamOptions, LLMMessage, LLMProvider, LLMStreamEvent, VisionInput } from "../src/services/llm/types";
 
 /** 可注入的一条 query 命中。metadata 走不可信边界类型，允许缺字段或指向别的成员。 */
 export type FakeQueryMatch = { id: string; score: number; metadata: QueriedVectorMetadata };
@@ -76,5 +76,31 @@ export class FakeLLMProvider implements LLMProvider {
   async embed(texts: string[]): Promise<number[][]> {
     this.embedCalls.push(texts);
     return texts.map((_text, index) => Array.from({ length: this.embeddingDimension }, (_v, dim) => index + dim));
+  }
+
+  // ---- chatStream（M3）：与 chat 平行的逐调用脚本注入，互不影响现有 chatResults 语义。----
+
+  chatStreamCalls: Array<{ messages: LLMMessage[]; options?: ChatStreamOptions }> = [];
+  /**
+   * 逐调用脚本队列：每个数组是一次 chatStream 调用按序产出的事件序列；
+   * Error 元素表示推进到该步时直接抛出（驱动消费侧错误路径）。usage/model
+   * 注入通过在脚本里放对应的 done 事件完成，fake 原样透传不做加工。
+   */
+  chatStreamResults: Array<Array<LLMStreamEvent | Error>> = [];
+  /** 相邻事件间的人为延迟(ms)，用于消费侧取消（signal.aborted → LLM_ABORTED）用例；0 = 不延迟。 */
+  chatStreamDelayMs = 0;
+
+  async *chatStream(messages: LLMMessage[], options?: ChatStreamOptions): AsyncIterable<LLMStreamEvent> {
+    this.chatStreamCalls.push({ messages, options });
+    const script: Array<LLMStreamEvent | Error> =
+      this.chatStreamResults.length > 0
+        ? this.chatStreamResults.shift()!
+        : [{ type: "done", model: options?.model ?? "fake-chat" }];
+    for (const step of script) {
+      if (this.chatStreamDelayMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, this.chatStreamDelayMs));
+      if (options?.signal?.aborted) throw new Error("LLM_ABORTED");
+      if (step instanceof Error) throw step;
+      yield step;
+    }
   }
 }

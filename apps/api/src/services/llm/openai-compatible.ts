@@ -1,10 +1,16 @@
 import type { CapabilityConfig, LLMConfig } from "./config";
-import type { ChatOptions, LLMMessage, LLMProvider, VisionInput } from "./types";
+import type { ChatOptions, ChatStreamOptions, LLMMessage, LLMProvider, LLMStreamEvent, VisionInput } from "./types";
+
+/** OpenAI 流式 chunk 中本协议层关心的字段（其余字段一律不读，防御性 unknown）。 */
+type StreamChunk = {
+  choices?: Array<{ delta?: { content?: unknown } }>;
+  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
+};
 
 /**
  * OpenAI 兼容协议适配层（规格 9.1）：只做协议转换，不读环境、不拼 provider 直连 URL。
  * base URL 固定取 AI Gateway 的 {.../compat} 统一端点；model 用 {provider}/{model} 形式。
- * 安全红线：不得把 API key、图片 base64、完整医疗文本写日志。
+ * 安全红线：不得把 API key、图片 base64、完整医疗文本写日志；错误信息只能是稳定码。
  */
 export class OpenAICompatibleProvider implements LLMProvider {
   constructor(private readonly config: LLMConfig) {}
@@ -18,6 +24,105 @@ export class OpenAICompatibleProvider implements LLMProvider {
     if (options?.temperature !== undefined) body.temperature = options.temperature;
     const data = await this.post(this.config.chat, "/chat/completions", body);
     return extractMessageContent(data);
+  }
+
+  /**
+   * 增量流式 chat：POST stream=true + include_usage 到 chat 能力端点，解析 OpenAI 兼容 SSE。
+   * 缓冲到空行事件边界；忽略 keep-alive 注释、event:/id: 等字段行与空 delta；
+   * usage 块只更新状态、仍等 [DONE] 终止；[DONE] 后残余帧不再解析。
+   * 错误契约（稳定码红线）：取消 → LLM_ABORTED；非 2xx → LLM_HTTP_<status>；
+   * 畸形载荷 / [DONE] 前断流 / 其余链路失败 → LLM_STREAM_INVALID。
+   * 绝不把响应体片段、模型输出或用户文本写进错误信息，也不产生任何日志。
+   */
+  async *chatStream(messages: LLMMessage[], options?: ChatStreamOptions): AsyncIterable<LLMStreamEvent> {
+    const model = options?.model ?? this.config.chat.model;
+    const body: Record<string, unknown> = {
+      model,
+      messages,
+      stream: true,
+      stream_options: { include_usage: true },
+    };
+    if (options?.responseFormat) body.response_format = { type: options.responseFormat };
+    if (options?.temperature !== undefined) body.temperature = options.temperature;
+
+    const response = await this.openEventStream(this.config.chat, "/chat/completions", body, options?.signal);
+    if (!response.body) throw new Error("LLM_STREAM_INVALID");
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let usage: { prompt: number; completion: number } | undefined;
+    const emitDone = (): LLMStreamEvent => ({ type: "done", ...(usage ? { usage } : {}), model });
+
+    // 单个完整 SSE 帧 → token 增量事件；返回是否遇到终止帧 [DONE]。
+    // 多个 data 行按 SSE 规范以 \n 连接成载荷；空 data 心跳与纯注释/字段帧静默忽略。
+    const consumeFrame = function* (frame: string): Generator<LLMStreamEvent, boolean> {
+      const dataLines: string[] = [];
+      for (const line of frame.split("\n")) {
+        if (line.startsWith(":")) continue; // keep-alive 注释
+        if (!line.startsWith("data:")) continue; // event:/id:/retry: 等字段行
+        const value = line.slice("data:".length);
+        dataLines.push(value.startsWith(" ") ? value.slice(1) : value);
+      }
+      if (dataLines.length === 0) return false;
+      const payload = dataLines.join("\n");
+      if (payload.trim().length === 0) return false;
+      if (payload === "[DONE]") return true;
+
+      let chunk: unknown;
+      try {
+        chunk = JSON.parse(payload);
+      } catch {
+        throw new Error("LLM_STREAM_INVALID");
+      }
+      if (typeof chunk !== "object" || chunk === null) throw new Error("LLM_STREAM_INVALID");
+      const parsed = chunk as StreamChunk;
+      for (const choice of parsed.choices ?? []) {
+        const delta = choice?.delta?.content;
+        // 空 delta（缺失或 content 非字符串）不算错误，静默跳过
+        if (typeof delta === "string" && delta.length > 0) yield { type: "token", delta };
+      }
+      if (typeof parsed.usage?.prompt_tokens === "number" && typeof parsed.usage?.completion_tokens === "number") {
+        usage = { prompt: parsed.usage.prompt_tokens, completion: parsed.usage.completion_tokens };
+      }
+      return false;
+    };
+
+    try {
+      let terminated = false;
+      while (!terminated) {
+        const { done, value } = await reader.read();
+        if (value && value.byteLength > 0) {
+          // 每轮整段归一化 CRLF：跨 read 边界拆开的 \r\n 序列也能被合并
+          buffer += decoder.decode(value, { stream: true });
+          buffer = buffer.replace(/\r\n/g, "\n");
+          for (;;) {
+            const boundary = buffer.indexOf("\n\n");
+            if (boundary === -1) break;
+            terminated = yield* consumeFrame(buffer.slice(0, boundary));
+            buffer = buffer.slice(boundary + 2);
+            if (terminated) break;
+          }
+        }
+        if (done) break;
+      }
+      if (!terminated) {
+        // 流自然收尾：冲刷解码器，并容忍缺失结尾空行的最后一帧
+        buffer += decoder.decode();
+        buffer = buffer.replace(/\r\n/g, "\n");
+        if (buffer.length > 0) terminated = yield* consumeFrame(buffer);
+      }
+      // [DONE] 前连接关闭 = 截断：宁可报错也不静默当作完整回答
+      if (!terminated) throw new Error("LLM_STREAM_INVALID");
+      yield emitDone();
+    } catch (error) {
+      // 取消统一映射 LLM_ABORTED；其余 fetch/read/载荷失败一律折算为唯一稳定码
+      // LLM_STREAM_INVALID——该分支绝不可能携带响应体内容，红线由此由构造保证。
+      if (isAbortError(error)) throw new Error("LLM_ABORTED");
+      throw new Error("LLM_STREAM_INVALID");
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
   }
 
   async vision(input: VisionInput): Promise<string> {
@@ -62,6 +167,37 @@ export class OpenAICompatibleProvider implements LLMProvider {
     if (!response.ok) throw new Error(`LLM_HTTP_${response.status}`);
     return response.json();
   }
+
+  /**
+   * 打开一个 SSE 响应（供 chatStream 使用）：与 post 同样的认证头，另带
+   * Accept: text/event-stream，并把 AbortSignal 透传给 fetch。
+   * 取消在此处即映射 LLM_ABORTED；非 2xx 映射 LLM_HTTP_<status>（只读状态码，
+   * 不消费响应体）；其余网络层失败交由调用方折算为 LLM_STREAM_INVALID。
+   */
+  private async openEventStream(
+    capability: CapabilityConfig,
+    path: string,
+    body: unknown,
+    signal?: AbortSignal
+  ): Promise<Response> {
+    try {
+      const response = await fetch(`${capability.baseUrl}${path}`, {
+        method: "POST",
+        headers: {
+          accept: "text/event-stream",
+          authorization: `Bearer ${capability.apiKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (!response.ok) throw new Error(`LLM_HTTP_${response.status}`);
+      return response;
+    } catch (error) {
+      if (isAbortError(error)) throw new Error("LLM_ABORTED");
+      throw error;
+    }
+  }
 }
 
 /** 从 OpenAI chat/completions 响应取 choices[0].message.content；缺失即抛 LLM_RESPONSE_INVALID。 */
@@ -69,6 +205,11 @@ function extractMessageContent(data: unknown): string {
   const content = (data as { choices?: Array<{ message?: { content?: unknown } }> })?.choices?.[0]?.message?.content;
   if (typeof content !== "string") throw new Error("LLM_RESPONSE_INVALID");
   return content;
+}
+
+/** 判定请求取消：workerd 以 name === "AbortError" 标识（DOMException 或普通 Error 皆有可能）。 */
+function isAbortError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
 
 /** ArrayBuffer → base64（用于 vision 的 data URL）。btoa 在 Workers 运行时可用。 */

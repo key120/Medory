@@ -37,15 +37,17 @@ export function readLLMConfig(env: Env): LLMConfig {
 }
 
 /**
- * 唯一生产构造入口。chat/vision 走 OpenAI 兼容 Gateway；embed 若模型是 @cf/ 前缀
- * （Workers AI，如 bge-m3）则改走 env.AI.run 经 Gateway，并强制 truncate_inputs
- * 以满足 512 token 上限（超长以截断降级，不抛错）；否则回落到 OpenAI 兼容 embed。
- * 两条 embed 路径都校验返回条数与输入一致，否则抛 EMBEDDING_COUNT_MISMATCH。
+ * 唯一生产构造入口。chat/chatStream/vision 走 OpenAI 兼容 Gateway；embed 若模型是
+ * @cf/ 前缀（Workers AI，如 bge-m3）则改走 env.AI.run 经 Gateway，并强制
+ * truncate_inputs 以满足 512 token 上限（超长以截断降级，不抛错）；否则回落到
+ * OpenAI 兼容 embed。两条 embed 路径都校验返回条数与输入一致，否则抛
+ * EMBEDDING_COUNT_MISMATCH。流式无独立配置项：chatStream 复用 chat 能力配置。
  */
 export function createLLMProvider(env: Env): LLMProvider {
   const external = new OpenAICompatibleProvider(readLLMConfig(env));
   return {
     chat: external.chat.bind(external),
+    chatStream: external.chatStream.bind(external),
     vision: external.vision.bind(external),
     embed: env.EMBED_MODEL.startsWith("@cf/")
       ? async (texts) => {
