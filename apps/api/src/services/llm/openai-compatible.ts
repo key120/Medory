@@ -171,8 +171,10 @@ export class OpenAICompatibleProvider implements LLMProvider {
   /**
    * 打开一个 SSE 响应（供 chatStream 使用）：与 post 同样的认证头，另带
    * Accept: text/event-stream，并把 AbortSignal 透传给 fetch。
-   * 取消在此处即映射 LLM_ABORTED；非 2xx 映射 LLM_HTTP_<status>（只读状态码，
-   * 不消费响应体）；其余网络层失败交由调用方折算为 LLM_STREAM_INVALID。
+   * 错误在此处全部收敛为稳定码：取消 → LLM_ABORTED；非 2xx → LLM_HTTP_<status>
+   * （只读状态码，不消费响应体）；其余 fetch 失败（DNS/连接等运行时错误）→
+   * LLM_STREAM_INVALID——必须在 await 的原地折算，因为调用点位于 chatStream
+   * 方法级 try/catch 之前，原始错误一旦外抛即绕过稳定码边界。
    */
   private async openEventStream(
     capability: CapabilityConfig,
@@ -180,8 +182,10 @@ export class OpenAICompatibleProvider implements LLMProvider {
     body: unknown,
     signal?: AbortSignal
   ): Promise<Response> {
+    let response: Response;
     try {
-      const response = await fetch(`${capability.baseUrl}${path}`, {
+      // try 只包住 await 本身：非中止拒绝（DNS/连接等）在此折算，绝不外抛原始错误
+      response = await fetch(`${capability.baseUrl}${path}`, {
         method: "POST",
         headers: {
           accept: "text/event-stream",
@@ -191,12 +195,12 @@ export class OpenAICompatibleProvider implements LLMProvider {
         body: JSON.stringify(body),
         signal,
       });
-      if (!response.ok) throw new Error(`LLM_HTTP_${response.status}`);
-      return response;
     } catch (error) {
       if (isAbortError(error)) throw new Error("LLM_ABORTED");
-      throw error;
+      throw new Error("LLM_STREAM_INVALID");
     }
+    if (!response.ok) throw new Error(`LLM_HTTP_${response.status}`);
+    return response;
   }
 }
 

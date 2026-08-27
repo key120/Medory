@@ -181,6 +181,14 @@ describe("OpenAICompatibleProvider.chatStream — 失败路径（稳定码红线
     vi.unstubAllGlobals();
   });
 
+  it("fetch 以非中止原因拒绝（DNS/连接失败）同样折算为精确 LLM_STREAM_INVALID", async () => {
+    const networkError = new TypeError("getaddrinfo ENOTFOUND gateway.example.invalid 内部环境细节");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(networkError));
+    const provider = new OpenAICompatibleProvider(testConfig);
+    // 原始运行时错误不得直穿到调用方（稳定码红线：所有 fetch 失败都必须折算）
+    await expect(collect(provider.chatStream(messages))).rejects.toThrow(/^LLM_STREAM_INVALID$/);
+  });
+
   it("非 2xx 抛精确 LLM_HTTP_<status>，响应体绝不进入错误信息", async () => {
     vi.stubGlobal(
       "fetch",
