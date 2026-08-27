@@ -93,7 +93,9 @@ describe("parseCitationMarkers · 接受与展示", () => {
     expect(parseCitationMarkers(text, sourcesForA)).toEqual({ content: text, citations: [] });
   });
 
-  it("只接受精确形态 <cite id=\"…\"/>，变体原样留在正文且不产出引用", () => {
+  it("近似形态不被当成合法引用，且不静默落库 —— 一律硬失败", () => {
+    // 只接受精确 <cite id="…"/>。近似形态若原样留在正文，会被落进 messages.content
+    // 并在下一轮作为历史回灌给模型（强化坏格式），同时答案保留论断却丢了出处。
     const variants = [
       "<cite id='doc-a:0'/>",
       '<cite id="doc-a:0" />',
@@ -101,12 +103,27 @@ describe("parseCitationMarkers · 接受与展示", () => {
       '<cite id="doc-a:0"></cite>',
       '<CITE id="doc-a:0"/>',
       "<cite id=doc-a:0/>",
+      '<cite id = "doc-a:0"/>',
     ];
 
     for (const variant of variants) {
-      const text = `结论 ${variant}`;
-      expect(parseCitationMarkers(text, sourcesForA)).toEqual({ content: text, citations: [] });
+      expect(() => parseCitationMarkers(`结论 ${variant}`, sourcesForA)).toThrow("CITATION_NOT_ALLOWED");
     }
+  });
+
+  it("合法标记与近似标记混在一句里也整轮拒绝", () => {
+    expect(() =>
+      parseCitationMarkers('结论 A <cite id="doc-a:0"/>；结论 B <cite id="doc-a:1" />', sourcesForA),
+    ).toThrow("CITATION_NOT_ALLOWED");
+  });
+
+  it("模型照抄 prompt 占位 chunkId 时同样拒绝，不落库占位标记", () => {
+    expect(() => parseCitationMarkers('结论 <cite id="chunkId"/>', sourcesForA)).toThrow("CITATION_NOT_ALLOWED");
+  });
+
+  it("正文里与 cite 无关的尖括号内容不受影响", () => {
+    const text = "参考区间 <3.9 mmol/L；`<div id=\"x\">` 不是引用标记。";
+    expect(parseCitationMarkers(text, sourcesForA)).toEqual({ content: text, citations: [] });
   });
 });
 

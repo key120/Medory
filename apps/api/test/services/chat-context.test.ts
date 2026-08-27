@@ -322,6 +322,35 @@ describe("buildChatPrompt · facts 按指标截断（每指标各取最近 N 条
     expect(prompt).toContain("尿酸（uric_acid）");
   });
 
+  it("同一指标日期乱序进来时，仍注入最近 10 条（不依赖调用方的 ORDER BY）", () => {
+    // 顺序被打乱：若截断依赖入参已按 fact_date 倒序，最近的条目就会被静默丢掉。
+    const shuffled = [4, 11, 0, 7, 13, 2, 9, 5, 12, 1, 8, 3, 10, 6].map((position) =>
+      makeFact({
+        id: `s-${position}`,
+        name: "空腹血糖",
+        name_norm: "glucose_fasting",
+        unit: "mmol/L",
+        value_num: Number((9 - position * 0.1).toFixed(1)),
+        fact_date: glucoseDates[position],
+        source_quote: `空腹血糖 ${glucoseDates[position]}`,
+        char_start: null,
+        char_end: null,
+      }),
+    );
+
+    const context = buildChatPrompt({
+      member: makeMember(),
+      retrieval: makeRetrieval({ facts: shuffled }),
+      history: [],
+      question: "最近血糖变化",
+    });
+
+    const prompt = context.messages[0].content;
+    expect(prompt.split("\n").filter((line) => line.includes("mmol/L"))).toHaveLength(10);
+    for (const kept of glucoseDates.slice(0, 10)) expect(prompt).toContain(kept);
+    for (const dropped of glucoseDates.slice(10)) expect(prompt).not.toContain(dropped);
+  });
+
   it("name_norm 为空的指标各自成组，不会挤进同一个 null 组互相截断", () => {
     const facts = [
       ...Array.from({ length: 12 }, (_value, index) =>

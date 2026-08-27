@@ -53,23 +53,40 @@ function assertMemberScope(memberId: string, retrieval: RetrievalResult, history
 }
 
 /**
- * 按指标分组并各取最近 FACTS_PER_METRIC 条。行已按 fact_date 倒序，故每组前 N 条即最近 N 条。
+ * 按指标分组，组内先按 `fact_date` 降序（同日按 id 升序稳定）再各取最近 FACTS_PER_METRIC 条。
+ * 排序在本模块内自己做：不依赖 retrieve() 的 `ORDER BY f.fact_date DESC, f.id`——否则那条
+ * ORDER BY 一变，「取最近 N 条」就静默退化成「取任意 N 条」，而本模块和它的测试都不会变红。
  * 分组键优先用 name_norm；词表未覆盖（name_norm 为 null）时退化为原始 name，避免不同指标
  * 挤进同一个「null 组」互相截断。
  */
 function groupFacts(facts: RetrievalFact[], citableChunks: RetrievalChunk[]): PromptFactGroup[] {
-  const groups = new Map<string, PromptFactGroup>();
+  const buckets = new Map<string, { name: string; nameNorm: string | null; facts: RetrievalFact[] }>();
   for (const fact of facts) {
     const key = fact.name_norm ?? `raw:${fact.name}`;
-    let group = groups.get(key);
-    if (!group) {
-      group = { name: fact.name, nameNorm: fact.name_norm, entries: [] };
-      groups.set(key, group);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { name: fact.name, nameNorm: fact.name_norm, facts: [] };
+      buckets.set(key, bucket);
     }
-    if (group.entries.length >= FACTS_PER_METRIC) continue;
-    group.entries.push({ fact, citeId: findCitableChunkId(fact, citableChunks) });
+    bucket.facts.push(fact);
   }
-  return [...groups.values()];
+
+  const groups: PromptFactGroup[] = [];
+  for (const bucket of buckets.values()) {
+    const recent = [...bucket.facts].sort(compareFactsRecentFirst).slice(0, FACTS_PER_METRIC);
+    groups.push({
+      name: bucket.name,
+      nameNorm: bucket.nameNorm,
+      entries: recent.map((fact) => ({ fact, citeId: findCitableChunkId(fact, citableChunks) })),
+    });
+  }
+  return groups;
+}
+
+/** fact_date 是 `YYYY-MM-DD`，字典序即时间序；同日用 id 兜底保证输出确定。 */
+function compareFactsRecentFirst(a: RetrievalFact, b: RetrievalFact): number {
+  if (a.fact_date !== b.fact_date) return a.fact_date < b.fact_date ? 1 : -1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 /**

@@ -30,13 +30,21 @@ export class CitationError extends Error {
   }
 }
 
-/** 只接受这一种精确形态；任何变体（单引号、多空格、闭合标签、大写）都不算标记，原样留在正文里。 */
+/** 只接受这一种精确形态；任何变体（单引号、多空格、闭合标签、大写）都不算合法标记。 */
 const CITE_MARKER_SOURCE = '<cite id="([^"]*)"/>';
 
 function citeMarkerPattern(): RegExp {
   // 每次调用新建实例：全局正则的 lastIndex 是可变状态，共享实例会让并发/连续调用互相影响。
   return new RegExp(CITE_MARKER_SOURCE, "g");
 }
+
+/**
+ * 剥离合法标记后仍残留的「近似 cite 标记」探针（`<cite id="x" />`、`<cite id='x'/>`、
+ * `<cite id="x"></cite>` 等）。放过它们会导致同类偏差结局相反：多一个空格的变体会被原样
+ * 落进 messages.content，下一轮又作为历史回灌给模型（强化坏格式），且答案保留论断却丢掉出处；
+ * 而照抄 prompt 占位的 `id="chunkId"` 则因未知 id 硬失败。统一抛同一个错，fail closed。
+ */
+const CITE_LOOKALIKE_PATTERN = /<cite\b[^>]*id\s*=/i;
 
 /**
  * 用检索命中的片段构建可引用来源集合，键为 chunk_id（即向量 id `${documentId}:${seq}`）。
@@ -119,8 +127,8 @@ function assertSourceIntegrity(id: string, source: CitationSource): void {
 /**
  * 解析模型回答里的引用标记：只接受白名单内的 id，按首次出现顺序去重返回 citation，
  * 并把已接受的标记从展示正文中移除（只删标记本身，两侧空白与换行原样保留）。
- * 任何未知 id 或不自洽的来源都抛 CITATION_NOT_ALLOWED —— 先全部校验通过再产出结果，
- * 不会返回「半套已清洗内容」。
+ * 未知 id、来源不自洽，以及剥离后仍残留的近似 cite 标记，都抛 CITATION_NOT_ALLOWED ——
+ * 先全部校验通过再产出结果，不会返回「半套已清洗内容」，也不会把坏格式静默落库。
  */
 export function parseCitationMarkers(
   text: string,
@@ -140,5 +148,9 @@ export function parseCitationMarkers(
     citations.push(source.citation);
   }
 
-  return { content: text.replace(citeMarkerPattern(), ""), citations };
+  const content = text.replace(citeMarkerPattern(), "");
+  // 探针只对剥离后的正文生效：合法标记此时已不在正文里，命中即说明还有近似形态残留。
+  if (CITE_LOOKALIKE_PATTERN.test(content)) throw new CitationError("CITATION_NOT_ALLOWED");
+
+  return { content, citations };
 }
