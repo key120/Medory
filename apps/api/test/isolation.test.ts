@@ -653,4 +653,52 @@ describe("会话问答隔离红线（任务 7）", () => {
     const row = await env.DB.prepare("SELECT updated_at FROM conversations WHERE id = 'conv-x'").first<{ updated_at: number }>();
     expect(row?.updated_at).toBe(1); // 连活跃时间都没被触碰
   });
+
+  it("红线19：检索期检出越界，经消息端点全链路以 CROSS_MEMBER_LEAK 中断——不调补全、不写 assistant、不外泄成员 id 与他人正文", async () => {
+    // 红线13 只钉 retrieve() 本身；本条补上「从 HTTP 消息端点进入」的全链路口径：
+    // 稳定码必须原样出到 SSE，且错误载荷只能是 code——CrossMemberLeakError 的 expected/actual
+    // 成员 id 是可枚举 own props，一旦有人 JSON.stringify(err) 就会把成员 id 送到客户端。
+    const user = await registerUser(app, env, "chat-route-leak@example.com");
+    const a = await createMemberFor(user.cookie, "成员A");
+    const b = await createMemberFor(user.cookie, "成员B");
+    await env.DB.prepare(
+      "INSERT INTO conversations (id, member_id, user_id, title, created_at, updated_at) VALUES ('conv-leak', ?, ?, '标题', 1, 1)"
+    )
+      .bind(a, user.userId)
+      .run();
+    // 成员 B 的真实可检索资料：越界一旦被降级成「过滤后继续回答」，这段正文就会进上下文
+    await seedDocumentWithStatus({ id: "doc-b", memberId: b, userId: user.userId, parseStatus: "done", sha256: "b".repeat(64) });
+    await seedChunk("doc-b", b, 0, "B 的血压 160/100");
+    redLineIndex.queryMatches = [
+      { id: "doc-b:0", score: 1, metadata: { member_id: b, document_id: "doc-b", doc_date: "2026-03-01" } },
+    ];
+    redLineProvider.chatStreamResults = [[{ type: "token", delta: "不该出现的回答" }, { type: "done", model: "fake-chat" }]];
+
+    const res = await app.request(
+      `/api/members/${a}/conversations/conv-leak/messages`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: user.cookie },
+        body: JSON.stringify({ content: "最近的检查结论" }),
+      },
+      env
+    );
+    expect(res.status).toBe(200); // 守卫放行（会话确属该成员）：越界只可能在检索期被检出
+    const text = await res.text(); // SSE 必须完整消费
+
+    // 出口只有稳定码，且整条流里不得出现成员 B 的 id 或正文；complete 一律不发
+    expect(text).toContain('"code":"CROSS_MEMBER_LEAK"');
+    expect(text).not.toContain("message-complete");
+    expect(text).not.toContain(b);
+    expect(text).not.toContain("160/100");
+    // 越界检出发生在补全之前：embedding 已发生一次（证明确实走到了语义层，不是提前 bail 的假绿），
+    // 但一次 chatStream 都没有——绝不带着越界数据调模型。
+    expect(redLineProvider.embedCalls).toHaveLength(1);
+    expect(redLineProvider.chatStreamCalls).toEqual([]);
+    // 落库：只有编排步骤 ② 合法写下的那条 user 行，任何成员名下都没有 assistant
+    expect(await messageCount(a)).toBe(1);
+    expect(await messageCount(b)).toBe(0);
+    expect(await assistantCount(a)).toBe(0);
+    expect(await assistantCount(b)).toBe(0);
+  });
 });

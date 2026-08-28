@@ -98,6 +98,9 @@ export class FakeLLMProvider implements LLMProvider {
         : [{ type: "done", model: options?.model ?? "fake-chat" }];
     for (const step of script) {
       if (this.chatStreamDelayMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, this.chatStreamDelayMs));
+      // 取消优先于注入错误是**有意**的优先级：真实 provider 里客户端断开同样先于上游异常被观测到
+      // （中止一旦发生，脚本后续那一步根本不会被请求）。因此「中途中止 + 注入 Error」的用例
+      // 得到的是 LLM_ABORTED 而非注入的错误码——想断言注入错误就别在同一步之前中止。
       if (options?.signal?.aborted) throw new Error("LLM_ABORTED");
       if (step instanceof Error) throw step;
       yield step;

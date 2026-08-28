@@ -248,6 +248,24 @@ describe("LIKE 通配符按字面匹配", () => {
     const under = await (await searchAs(u.cookie, "指标_")).json<{ members: { id: string }[] }>();
     expect(under.members.map((m) => m.id)).toEqual(["m-under"]);
   });
+
+  it("q 中的反斜杠也按字面匹配（转义三元组 \\ % _ 缺一不可）", async () => {
+    const u = await registerUser(app, env, "search-like-backslash@example.com");
+    await seedMember("m-esc", u.userId, "指标\\_a"); // 名字里真的含反斜杠
+    await seedMember("m-plain", u.userId, "指标_a"); // 只有下划线，没有反斜杠
+    await seedMember("m-wild", u.userId, "指标\\Xa"); // 反斜杠 + 任意字符
+    await seedMember("m-pct", u.userId, "存活率50%");
+
+    // 少转义 \ 时，用户输入的反斜杠会与转义器给 _ 添加的反斜杠配对成字面反斜杠，
+    // 反把 _ 释放成单字符通配 → m-wild 一起被错误命中。
+    const escaped = await (await searchAs(u.cookie, "指标\\_a")).json<{ members: { id: string }[] }>();
+    expect(escaped.members.map((m) => m.id)).toEqual(["m-esc"]);
+
+    // 孤立反斜杠更刁：正确转义时它就是字面反斜杠，命中全部含反斜杠的名字；
+    // 少转义时 "%\%" 的 "\%" 变成字面百分号，命中会整体翻到 m-pct。
+    const lone = await (await searchAs(u.cookie, "\\")).json<{ members: { id: string }[] }>();
+    expect(lone.members.map((m) => m.id)).toEqual(["m-esc", "m-wild"]);
+  });
 });
 
 // ============ 分页与排序 ============
