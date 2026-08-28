@@ -368,6 +368,9 @@ describe("handleParseBatch / processDocument", () => {
       provider,
       index,
       onBeforeFinalize: async () => {
+        // 钩子执行点在索引之后：先证明本轮**确实写过**向量。否则末尾的 toEqual([]) 会在
+        // 「压根没索引」时真空为真，补偿逻辑（或索引本身）被摘掉都照样绿。
+        expect([...index.vectors.keys()].filter((id) => id.startsWith("doc-1:")).length).toBeGreaterThan(0);
         await env.DB.prepare(
           "UPDATE documents SET deletion_requested=1, parse_generation=parse_generation+1 WHERE id=?"
         )

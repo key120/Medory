@@ -72,6 +72,9 @@ describe("chunkMarkdown", () => {
 
     const chunks = chunkMarkdown(content, context);
 
+    // 循环前先钉住非空（同 describe 另外三个循环用例都有）：空数组会让下面的块长与
+    // offset 断言真空为真，「超长行整块放弃」这类丢正文的变异就会静默存活。
+    expect(chunks.length).toBeGreaterThan(0);
     for (const chunk of chunks) {
       expect(chunk.source_text.length).toBeLessThanOrEqual(1200);
       expect(content.slice(chunk.char_start, chunk.char_end)).toBe(chunk.source_text);

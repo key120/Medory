@@ -505,7 +505,13 @@ describe("buildChatPrompt · 引用来源映射（规格 5.3）", () => {
     });
 
     const lines = context.messages[0].content.split("\n");
-    const lineWith = (needle: string) => lines.find((line) => line.includes(needle)) ?? "";
+    // 不能写成 `?? ""`：那样「这行根本没被注入」与「这行没有引用标记」就不可区分，
+    // 下面三条 not.toContain 会在空串上恒成立（fact 行整体消失的变异因此静默存活）。
+    const lineWith = (needle: string): string => {
+      const line = lines.find((item) => item.includes(needle));
+      expect(line, `prompt 里应存在包含「${needle}」的 fact 行`).toBeDefined();
+      return line as string;
+    };
     expect(lineWith("命中区间内")).toContain("[doc-a:0]");
     expect(lineWith("偏移在片段之外")).not.toContain("[doc-a:0]");
     expect(lineWith("另一份文档")).not.toContain("[");
