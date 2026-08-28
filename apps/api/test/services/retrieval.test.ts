@@ -358,14 +358,19 @@ describe("retrieve · 第 2 层 facts 趋势层", () => {
   it("文档 user_id 属他人的脏行不进 facts（钉住 documents.user_id 谓词）", async () => {
     await seedTwoMembers();
     await seedUser(OTHER_USER);
+    // 正对照：同一成员的一条干净 fact。没有它，`toEqual([])` 就无法区分
+    // 「脏行被谓词挡住」与「facts 层压根没查」——后者是假绿，谓词失效也照样通过。
+    await seedDocument({ id: "doc-clean", memberId: MEMBER_A, userId: USER, parseStatus: "done" });
+    await seedFact({ id: "f-clean", documentId: "doc-clean", memberId: MEMBER_A, nameNorm: "glucose_fasting", factDate: "2026-03-01" });
     // member_id 仍是本人成员，但文档的冗余 user_id 属于他人 —— 必须被二次过滤挡住。
+    // 日期比干净行更新：谓词一旦失效，脏行会排在结果首位，与期望集合立刻不等。
     await seedDocument({ id: "doc-dirty", memberId: MEMBER_A, userId: OTHER_USER, parseStatus: "done" });
-    await seedFact({ id: "f-dirty", documentId: "doc-dirty", memberId: MEMBER_A, nameNorm: "glucose_fasting", factDate: "2026-03-01" });
+    await seedFact({ id: "f-dirty", documentId: "doc-dirty", memberId: MEMBER_A, nameNorm: "glucose_fasting", factDate: "2026-03-20" });
     const deps = createDeps();
 
     const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "最近血糖变化" });
 
-    expect(result.facts).toEqual([]);
+    expect(result.facts.map((fact) => fact.id)).toEqual(["f-clean"]);
     const alive = await env.DB.prepare("SELECT id FROM document_facts WHERE id = 'f-dirty'").first();
     expect(alive).not.toBeNull();
   });
@@ -474,43 +479,55 @@ describe("retrieve · 第 3 层 Vectorize 语义层", () => {
     expect(JSON.stringify(result)).not.toContain("B 的血压");
   });
 
-  it("向量 metadata 谎称本成员、id 却指向另一成员的 chunk → D1 二次过滤挡住，结果为空", async () => {
+  it("向量 metadata 谎称本成员、id 却指向另一成员的 chunk → D1 二次过滤挡住，只留本成员的片段", async () => {
     await seedTwoMembers();
+    // 正对照：成员 A 自己的一条干净片段。`toEqual([])` 无法区分「越界行被谓词挡住」与
+    // 「语义层的 D1 读取压根没发生」，所以断言结果**恰好**只剩干净行。
+    await seedDocument({ id: "doc-a", memberId: MEMBER_A, userId: USER, parseStatus: "done", fileName: "A的化验单.pdf" });
+    const cleanChunk = await seedChunk({ documentId: "doc-a", memberId: MEMBER_A, seq: 0, text: "A 的空腹血糖 6.1" });
     await seedDocument({ id: "doc-b", memberId: MEMBER_B, userId: USER, parseStatus: "done", fileName: "B的化验单.pdf" });
     await seedChunk({ documentId: "doc-b", memberId: MEMBER_B, seq: 0, text: "B 的血压 160/100" });
     const deps = createDeps();
     // metadata 自称成员 A，归属断言无从发现；只有 chunks.member_id / documents.member_id
     // 两个谓词能挡住它。这是「D1 二次过滤」这一层唯一的黑盒证人。
+    // 越界行分数更高：谓词失效时它会排在首位，与期望集合立刻不等。
     deps.index.queryMatches = [
       { id: "doc-b:0", score: 1, metadata: { member_id: MEMBER_A, document_id: "doc-b", doc_date: "2026-03-01" } },
+      { id: cleanChunk, score: 0.5, metadata: { member_id: MEMBER_A, document_id: "doc-a", doc_date: "2026-03-01" } },
     ];
 
     const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "检查" });
 
-    expect(result.chunks).toEqual([]);
-    expect(result.hasPersonalData).toBe(false);
+    expect(result.chunks.map((chunk) => chunk.chunk_id)).toEqual([cleanChunk]);
+    expect(result.hasPersonalData).toBe(true);
     expect(JSON.stringify(result)).not.toContain("160/100");
   });
 
   it("文档 user_id 属他人的脏行不进 chunks（钉住 documents.user_id 谓词）", async () => {
     await seedTwoMembers();
     await seedUser(OTHER_USER);
+    // 正对照：同一成员的一条干净 chunk。`toEqual([])` 无法区分「脏行被谓词挡住」与
+    // 「语义层的 D1 读取压根没发生」，所以这里断言结果**恰好**等于干净行的集合。
+    await seedDocument({ id: "doc-clean", memberId: MEMBER_A, userId: USER, parseStatus: "done" });
+    const cleanChunk = await seedChunk({ documentId: "doc-clean", memberId: MEMBER_A, seq: 0, text: "干净的空腹血糖 6.1" });
     // member_id 仍是本人成员、状态可检索、向量 metadata 也如实指向成员 A——
     // 唯一的破绽是文档的冗余 user_id 属于他人。运行时断言只比较 member_id/doc_member_id，
     // 发现不了这种脏行，所以这条防线**只**由 `documents.user_id = ?` 谓词承担。
     // 删掉该谓词会让脏行的原文被返回给调用方（不是 fail-closed，而是静默泄露），故必须有本用例。
     await seedDocument({ id: "doc-dirty", memberId: MEMBER_A, userId: OTHER_USER, parseStatus: "done" });
-    const chunkId = await seedChunk({ documentId: "doc-dirty", memberId: MEMBER_A, seq: 0, text: "脏行的空腹血糖 12.3" });
+    const dirtyChunk = await seedChunk({ documentId: "doc-dirty", memberId: MEMBER_A, seq: 0, text: "脏行的空腹血糖 12.3" });
     const deps = createDeps();
-    await seedVector(deps.index, chunkId, MEMBER_A, "doc-dirty");
+    // 脏行先入索引 ⇒ 分数更高。谓词一旦失效它会排在首位，与期望集合立刻不等。
+    await seedVector(deps.index, dirtyChunk, MEMBER_A, "doc-dirty");
+    await seedVector(deps.index, cleanChunk, MEMBER_A, "doc-clean");
 
     const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "最近的检查结论" });
 
-    expect(result.chunks).toEqual([]);
-    expect(result.hasPersonalData).toBe(false);
+    expect(result.chunks.map((chunk) => chunk.chunk_id)).toEqual([cleanChunk]);
+    expect(result.hasPersonalData).toBe(true);
     expect(JSON.stringify(result)).not.toContain("脏行的空腹血糖 12.3");
     // 脏行本身不被删改，只是不参与检索
-    const alive = await env.DB.prepare("SELECT id FROM chunks WHERE id = ?").bind(chunkId).first();
+    const alive = await env.DB.prepare("SELECT id FROM chunks WHERE id = ?").bind(dirtyChunk).first();
     expect(alive).not.toBeNull();
   });
 

@@ -460,19 +460,25 @@ describe("检索隔离红线", () => {
     const user = await registerUser(app, env, "retrieval-second-filter@example.com");
     const a = await createMemberFor(user.cookie, "成员A");
     const b = await createMemberFor(user.cookie, "成员B");
+    // 正对照：成员 A 自己的一条干净片段。只断言「结果为空」无法区分
+    // 「越界行被 D1 谓词挡住」与「语义层压根没查 D1」——后者会让本红线假绿。
+    await seedDocumentWithStatus({ id: "doc-a", memberId: a, userId: user.userId, parseStatus: "done", sha256: "9".repeat(64) });
+    const cleanChunk = await seedChunk("doc-a", a, 0, "A 的空腹血糖 6.1");
     await seedDocumentWithStatus({ id: "doc-b", memberId: b, userId: user.userId, parseStatus: "done", sha256: "f".repeat(64) });
     await seedChunk("doc-b", b, 0, "B 的血压 160/100");
     const deps = retrievalDeps();
     // metadata 自称成员 A，运行时归属断言无从发现（自称与期望一致）；
     // 只有 chunks.member_id / documents.member_id 两个 D1 谓词能挡住 —— 本红线专钉这一层。
+    // 越界行分数更高：谓词一旦失效它就排在首位，期望集合立刻不等。
     deps.index.queryMatches = [
       { id: "doc-b:0", score: 1, metadata: { member_id: a, document_id: "doc-b", doc_date: "2026-03-01" } },
+      { id: cleanChunk, score: 0.5, metadata: { member_id: a, document_id: "doc-a", doc_date: "2026-03-01" } },
     ];
 
     const result = await retrieve({ db: env.DB, ...deps, memberId: a, userId: user.userId, question: "检查" });
 
-    expect(result.chunks).toEqual([]);
-    expect(result.hasPersonalData).toBe(false);
+    expect(result.chunks.map((chunk) => chunk.chunk_id)).toEqual([cleanChunk]);
+    expect(result.hasPersonalData).toBe(true);
     expect(JSON.stringify(result)).not.toContain("160/100");
   });
 });

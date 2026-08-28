@@ -423,18 +423,27 @@ describe("基础流与持久化", () => {
     expect(fakeProvider.chatStreamCalls[1].messages.filter((m) => m.content === "第二问")).toHaveLength(1);
   });
 
-  it("body / query 里伪造的 member_id 被忽略，落库只认 URL 可信成员", async () => {
+  it("body / query 伪造同 user 兄弟成员的 member_id 全部无效：检索、Prompt 与落库都只认 URL 可信成员", async () => {
+    // 伪造目标必须是**同一 user 名下的另一个成员**：跨 user 的伪造会同时被 user 维度挡住，
+    // 击杀过度确定，掩盖「只有 member 维度失守」的场景。而串档主要恰恰发生在同一家庭成员之间。
     const u = await registerAndCreateMember("chat-forge@example.com", "真成员");
-    const forged = await registerAndCreateMember("chat-forge-target@example.com", "伪造目标");
+    const sibling = await createMemberFor(app, env, u.cookie, "兄弟成员");
     await seedConversation({ id: "conv-f", memberId: u.memberId, userId: u.userId });
+    // 只有兄弟成员有可检索资料：任何一份进了本轮上下文都能被下面的 not.toContain 抓到。
+    await seedRetrievableChunk({
+      documentId: "doc-sibling",
+      memberId: sibling,
+      userId: u.userId,
+      chunkText: "兄弟成员的空腹血糖 13.7 mmol/L",
+    });
 
     // body 与 query 双管齐下伪造成员身份：两条通道都必须无效，唯一可信来源是 URL 段经守卫写入的 context。
     const res = await app.request(
-      `/api/members/${u.memberId}/conversations/conv-f/messages?member_id=${forged.memberId}&memberId=${forged.memberId}`,
+      `/api/members/${u.memberId}/conversations/conv-f/messages?member_id=${sibling}&memberId=${sibling}`,
       {
         method: "POST",
         headers: { "content-type": "application/json", cookie: u.cookie },
-        body: JSON.stringify({ content: "问题", member_id: forged.memberId, memberId: forged.memberId }),
+        body: JSON.stringify({ content: "最近血糖如何", member_id: sibling, memberId: sibling }),
       },
       env
     );
@@ -444,10 +453,20 @@ describe("基础流与持久化", () => {
     // 「路由改读 body/query 的 member_id」这类变异就会静默存活（三条件哨兵 0 命中 → 零行）。
     expect(events.at(-1)?.type).toBe("message-complete");
 
+    // 检索与 Prompt 侧（第 4 道防线的路由级覆盖）：模型实际收到的 system message 必须声明真成员，
+    // 且不含兄弟成员的姓名与资料。落库谓词可信、上下文却装着别人资料的变异只有这里能抓到。
+    const systemPrompt = fakeProvider.chatStreamCalls[0].messages[0];
+    expect(systemPrompt.role).toBe("system");
+    expect(systemPrompt.content).toContain("真成员");
+    expect(systemPrompt.content).not.toContain("兄弟成员");
+    expect(systemPrompt.content).not.toContain("13.7");
+    expect(systemPrompt.content).not.toContain("doc-sibling");
+
+    // 落库侧：两行都挂在 URL 可信成员名下。
     const rows = await messagesFor("conv-f");
     expect(rows.map((r) => r.role)).toEqual(["user", "assistant"]);
     expect(rows.every((r) => r.member_id === u.memberId)).toBe(true);
-    expect(rows.every((r) => r.member_id !== forged.memberId)).toBe(true);
+    expect(rows.every((r) => r.member_id !== sibling)).toBe(true);
   });
 });
 
@@ -487,6 +506,55 @@ describe("无资料会话与引用边界", () => {
     expect(events.some((e) => e.type === "message-complete")).toBe(false);
     expect(await countAssistantMessages("conv-cite")).toBe(0);
   });
+
+  // citedChunksStillExist 的复查查询除了「行还在」还带三条成员作用域谓词
+  // （c.member_id / d.member_id / d.user_id）。把它们一起摘掉不会让任何「行被删」用例变红——
+  // 因此这里用「归属在检索快照之后被改指他人」的脏行手术，让每条谓词各自独立可证伪。
+  const ownershipSurgeries = [
+    { label: "chunk 行被改指他人（钉 c.member_id）", sql: "UPDATE chunks SET member_id = ? WHERE id = 'doc-steal:0'" },
+    { label: "来源文档被改指他人（钉 d.member_id）", sql: "UPDATE documents SET member_id = ? WHERE id = 'doc-steal'" },
+    {
+      label: "来源文档被改挂他人账号（钉 d.user_id）",
+      sql: "UPDATE documents SET user_id = 'user-intruder' WHERE id = 'doc-steal'",
+    },
+  ];
+
+  it.each(ownershipSurgeries)(
+    "finalize 前来源归属被改指他人 —— $label：SOURCE_GONE，不落 assistant",
+    async ({ sql }) => {
+      const u = await registerAndCreateMember("chat-source-steal@example.com", "妈妈");
+      const sibling = await createMemberFor(app, env, u.cookie, "兄弟成员");
+      await seedConversation({ id: "conv-steal-src", memberId: u.memberId, userId: u.userId });
+      const chunkA = await seedRetrievableChunk({
+        documentId: "doc-steal",
+        memberId: u.memberId,
+        userId: u.userId,
+        chunkText: "糖化血红蛋白 8.2%",
+      });
+      fakeProvider.chatStreamDelayMs = 40;
+      fakeProvider.chatStreamResults = [
+        [
+          { type: "token", delta: `<cite id="${chunkA}"/>` },
+          { type: "done", model: "fake-chat" },
+        ],
+      ];
+
+      const res = await post(u.cookie, u.memberId, "conv-steal-src", "看看糖化");
+      const reader = new SseReader(res);
+      expect(await reader.next()).toMatchObject({ type: "message-start" });
+      // 检索快照已成型、finalize 尚未发生：此刻把来源的归属偷渡给他人
+      const surgery = await env.DB.prepare(sql).bind(...(sql.includes("?") ? [sibling] : [])).run();
+      expect(surgery.meta.changes).toBe(1); // 手术必须真的生效，否则杀手本身失效
+
+      const rest = await reader.drain();
+      expect(rest.at(-1)).toEqual({ type: "error", code: "SOURCE_GONE" });
+      expect(rest.some((e) => e.type === "message-complete")).toBe(false);
+      expect(await countAssistantMessages("conv-steal-src")).toBe(0);
+      // 行本身还在（不是被删），所以只有成员作用域谓词能把它判为不可用
+      const alive = await env.DB.prepare("SELECT id FROM chunks WHERE id = ?").bind(chunkA).first();
+      expect(alive).not.toBeNull();
+    }
+  );
 
   it("finalize 前文档被删（来源悬空）：整轮失败不落库，不发 complete", async () => {
     const u = await registerAndCreateMember("chat-danglingsource@example.com", "妈妈");
