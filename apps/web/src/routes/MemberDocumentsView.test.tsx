@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,6 +9,11 @@ import { UploadProvider } from "@/features/documents/UploadProvider";
 import { useMember } from "@/features/members/useMembers";
 import { useDocument, useDocuments } from "@/features/documents/useDocuments";
 import { useParseEvents } from "@/features/documents/useParseEvents";
+
+const { navigate, createConversation } = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  createConversation: vi.fn(),
+}));
 
 vi.mock("@/features/members/useMembers", () => ({ useMember: vi.fn() }));
 vi.mock("@/features/documents/useDocuments", async (importOriginal) => {
@@ -22,9 +27,20 @@ vi.mock("@/features/documents/useDocuments", async (importOriginal) => {
   };
 });
 vi.mock("@/features/documents/useParseEvents", () => ({ useParseEvents: vi.fn() }));
+vi.mock("@/features/chat/useConversations", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/chat/useConversations")>();
+  return {
+    ...actual,
+    useCreateConversation: () => ({ mutateAsync: createConversation, isPending: false }),
+  };
+});
 vi.mock("react-router-dom", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-router-dom")>();
-  return { ...actual, useParams: () => ({ memberId: "member-1" }) };
+  return {
+    ...actual,
+    useParams: () => ({ memberId: "member-1" }),
+    useNavigate: () => navigate,
+  };
 });
 
 afterEach(() => cleanup());
@@ -127,5 +143,45 @@ describe("MemberDocumentsView", () => {
     renderView();
 
     expect(screen.getByRole("link", { name: /返回/ }).getAttribute("href")).toBe("/members/member-1");
+  });
+
+  it("提供「新建会话」入口，点击后导航到成员作用域的新会话路由", async () => {
+    createConversation.mockResolvedValue({
+      id: "conv-9",
+      member_id: "member-1",
+      title: "与妈妈的会话",
+      created_at: 1,
+      updated_at: 1,
+      message_count: 0,
+    });
+    const user = userEvent.setup();
+    renderView();
+
+    await user.click(screen.getByRole("button", { name: /新建会话/ }));
+
+    expect(createConversation).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith("/members/member-1/conversations/conv-9")
+    );
+  });
+
+  it("显示活跃解析（待处理/进行中）数量", () => {
+    vi.mocked(useDocuments).mockReturnValue({
+      data: [
+        doc("doc-1", { parse_status: "done" }),
+        doc("doc-2", { parse_status: "pending" }),
+        doc("doc-3", { parse_status: "processing" }),
+      ],
+      isLoading: false,
+    } as never);
+    renderView();
+
+    expect(screen.getByTestId("active-parse-count").textContent).toContain("2");
+  });
+
+  it("无活跃解析时不显示解析数量", () => {
+    renderView();
+
+    expect(screen.queryByTestId("active-parse-count")).toBeNull();
   });
 });

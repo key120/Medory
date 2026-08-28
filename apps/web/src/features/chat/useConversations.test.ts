@@ -7,6 +7,7 @@ import {
   conversationsQueryKey,
   useConversation,
   useConversations,
+  useCreateConversation,
 } from "./useConversations";
 
 function wrapper(queryClient: QueryClient) {
@@ -75,5 +76,43 @@ describe("useConversation", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("useCreateConversation", () => {
+  const created: unknown = {
+    id: "conv-9",
+    member_id: "member-a",
+    title: "与A的会话 · 2026-08-28",
+    created_at: 1,
+    updated_at: 1,
+    message_count: 0,
+  };
+
+  it("POST 到成员嵌套端点（空对象 body = 默认标题）并携带凭证", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify(created), { status: 201 }));
+    const qc = new QueryClient();
+    const { result } = renderHook(() => useCreateConversation("member-a"), { wrapper: wrapper(qc) });
+
+    const conversation = await result.current.mutateAsync();
+
+    expect((conversation as { id: string }).id).toBe("conv-9");
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/members/member-a/conversations",
+      expect.objectContaining({ method: "POST", credentials: "include", body: "{}" })
+    );
+  });
+
+  it("成功后只失效当前成员的会话列表（exact，不波及其他成员）", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify(created), { status: 201 }));
+    const qc = new QueryClient();
+    qc.setQueryData(["conversations", "member-a"], []);
+    qc.setQueryData(["conversations", "member-b"], []);
+
+    const { result } = renderHook(() => useCreateConversation("member-a"), { wrapper: wrapper(qc) });
+    await result.current.mutateAsync();
+
+    expect(qc.getQueryState(["conversations", "member-a"])?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(["conversations", "member-b"])?.isInvalidated).toBe(false);
   });
 });

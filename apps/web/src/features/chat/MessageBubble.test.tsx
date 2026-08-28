@@ -39,14 +39,21 @@ describe("MessageBubble", () => {
     expect(screen.getByText(/<img/)).toBeTruthy();
   });
 
-  it("citations 仅占位透传给任务 9 的引用组件，本任务不渲染引用 UI", () => {
+  it("assistant 消息渲染引用卡（任务 9 接管原占位 slot）", () => {
     render(<MessageBubble role="assistant" content="正文" citations={[citation]} />);
 
-    // slot 存在但不可见
-    const slot = document.querySelector('[data-testid="citation-slot"]');
-    expect(slot).toBeTruthy();
-    expect(screen.queryByText("化验单.pdf")).toBeNull();
-    expect(screen.queryByText(/空腹血糖 6\.1/)).toBeNull();
+    expect(screen.getByTestId("citation-card")).toBeTruthy();
+    expect(screen.getByText("化验单.pdf")).toBeTruthy();
+    expect(screen.getByText(/空腹血糖 6\.1/)).toBeTruthy();
+    // 隐藏占位不复存在
+    expect(document.querySelector('[data-testid="citation-slot"]')).toBeNull();
+  });
+
+  it("无引用时不渲染引用区", () => {
+    render(<MessageBubble role="assistant" content="正文" />);
+
+    expect(screen.queryByTestId("citation-card")).toBeNull();
+    expect(screen.queryByTestId("citation-slot")).toBeNull();
   });
 
   it("user 与 assistant 气泡位置/配色区分", () => {

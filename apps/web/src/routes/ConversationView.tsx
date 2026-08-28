@@ -57,6 +57,7 @@ export function ConversationView() {
           messages={visibleMessages}
           draft={chat.pendingTurn?.draft ?? null}
           isStreaming={chat.isStreaming}
+          memberId={memberId}
         />
       )}
       {chat.error && (

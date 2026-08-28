@@ -29,4 +29,22 @@ describe("clearAuthenticatedQueries", () => {
     expect(queryClient.getQueryData(["document", "member-a", "doc-1"])).toBeUndefined();
     expect(queryClient.getQueryData(["me"])).toBeNull();
   });
+
+  it("登出时同时删除会话列表与详情缓存（成员隔离边界）", () => {
+    // 与 documents/document 同族：会话标题与消息同样随认证身份而来，
+    // 漏清会让下一个登录用户短暂看到上一个账号的会话记录。
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["me"], { user: { id: "user-a" } });
+    queryClient.setQueryData(["conversations", "member-a"], [{ id: "conv-1", title: "A 的会话" }]);
+    queryClient.setQueryData(["conversation", "member-a", "conv-1"], {
+      id: "conv-1",
+      messages: [{ role: "assistant", content: "A 的回答" }],
+    });
+
+    clearAuthenticatedQueries(queryClient);
+
+    expect(queryClient.getQueryData(["conversations", "member-a"])).toBeUndefined();
+    expect(queryClient.getQueryData(["conversation", "member-a", "conv-1"])).toBeUndefined();
+    expect(queryClient.getQueryData(["me"])).toBeNull();
+  });
 });

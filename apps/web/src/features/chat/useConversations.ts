@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ConversationDetail, ConversationSummary } from "@medory/shared";
 import { api } from "@/lib/api";
 
@@ -22,5 +22,21 @@ export function useConversation(memberId: string | undefined, conversationId: st
     queryKey: conversationQueryKey(memberId, conversationId),
     queryFn: () => api.get<ConversationDetail>(`/api/members/${memberId}/conversations/${conversationId}`),
     enabled: Boolean(memberId && conversationId),
+  });
+}
+
+/**
+ * 新建会话（不带标题 = 服务端生成默认标题）。路由跳转由调用方负责——
+ * hook 只保证列表缓存正确：成功后仅失效当前成员的会话列表（exact: true，
+ * 绝不波及其他成员）。路径里的 memberId 只能来自调用方的 URL 参数。
+ */
+export function useCreateConversation(memberId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<ConversationSummary>(`/api/members/${memberId}/conversations`, {}),
+    onSuccess: () => {
+      if (!memberId) return;
+      void qc.invalidateQueries({ queryKey: conversationsQueryKey(memberId), exact: true });
+    },
   });
 }

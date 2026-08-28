@@ -1,18 +1,35 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
-import type { Message } from "@medory/shared";
+import userEvent from "@testing-library/user-event";
+import type { Citation, Message } from "@medory/shared";
 import { mergeVisibleMessages, MessageList } from "./MessageList";
+import { useDocument } from "@/features/documents/useDocuments";
+
+vi.mock("@/features/documents/useDocuments", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/documents/useDocuments")>();
+  return { ...actual, useDocument: vi.fn() };
+});
 
 afterEach(cleanup);
 
-function message(id: string, role: Message["role"], content: string): Message {
+const citation: Citation = {
+  doc_id: "doc-1",
+  chunk_id: "doc-1:0",
+  doc_name: "化验单.pdf",
+  doc_date: "2026-03-14",
+  quote: "空腹血糖 6.1 mmol/L",
+  char_start: 0,
+  char_end: 12,
+};
+
+function message(id: string, role: Message["role"], content: string, citations: Citation[] = []): Message {
   return {
     id,
     conversation_id: "conv-a",
     member_id: "member-a",
     role,
     content,
-    citations: [],
+    citations,
     model: null,
     token_usage: null,
     created_at: 1,
@@ -80,5 +97,32 @@ describe("MessageList", () => {
     render(<MessageList messages={[]} draft={null} isStreaming={false} />);
 
     expect(screen.queryByText(/正在思考/)).toBeNull();
+  });
+
+  it("点击引用卡打开原件抽屉（抽屉查询以传入的 memberId 为唯一来源）", async () => {
+    vi.mocked(useDocument).mockReturnValue({ data: undefined, isLoading: true } as never);
+    const user = userEvent.setup();
+    render(
+      <MessageList
+        messages={[message("b", "assistant", "回答正文", [citation])]}
+        memberId="member-a"
+      />
+    );
+
+    await user.click(screen.getByTestId("citation-card"));
+
+    const dialog = screen.getByRole("dialog");
+    // 卡片与抽屉标题都会出现文档名，断言限定在抽屉内
+    expect(dialog.textContent).toContain("化验单.pdf");
+    expect(vi.mocked(useDocument)).toHaveBeenCalledWith("member-a", "doc-1");
+  });
+
+  it("未传 memberId 时点击引用卡不渲染抽屉（无成员上下文就没有原件 URL）", async () => {
+    const user = userEvent.setup();
+    render(<MessageList messages={[message("b", "assistant", "回答正文", [citation])]} />);
+
+    await user.click(screen.getByTestId("citation-card"));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

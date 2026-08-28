@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
-import type { Message } from "@medory/shared";
+import { useEffect, useRef, useState } from "react";
+import type { Citation, Message } from "@medory/shared";
 import { MessageBubble } from "./MessageBubble";
+import { CitationPreviewDrawer } from "./CitationPreviewDrawer";
 import type { PendingTurn } from "./useChatStream";
 
 /**
@@ -28,12 +29,16 @@ export function MessageList({
   messages,
   draft,
   isStreaming = false,
+  memberId,
 }: {
   messages: Message[];
   draft?: string | null;
   isStreaming?: boolean;
+  /** 来自 URL 的成员 id：引用抽屉的详情 query 与原件 URL 都以它为唯一来源；缺省时不挂抽屉 */
+  memberId?: string;
 }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
 
   // 新消息或草稿增长时贴底；jsdom 没有 scrollIntoView，可选调用兜底
   useEffect(() => {
@@ -48,6 +53,7 @@ export function MessageList({
           role={message.role}
           content={message.content}
           citations={message.citations}
+          onCitationOpen={setActiveCitation}
         />
       ))}
       {isStreaming &&
@@ -57,6 +63,14 @@ export function MessageList({
           <div className="text-sm text-ink-soft">正在思考…</div>
         ))}
       <div ref={bottomRef} />
+      {memberId && (
+        <CitationPreviewDrawer
+          memberId={memberId}
+          citation={activeCitation}
+          open={activeCitation !== null}
+          onOpenChange={(open) => !open && setActiveCitation(null)}
+        />
+      )}
     </div>
   );
 }
