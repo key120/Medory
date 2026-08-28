@@ -7,6 +7,7 @@ import { RequireAuthRoute } from "./routes/RequireAuthRoute";
 import { AppShell } from "./routes/AppShell";
 import { MemberView } from "./routes/MemberView";
 import { MemberDocumentsView } from "./routes/MemberDocumentsView";
+import { ConversationView } from "./routes/ConversationView";
 import { LoginPage } from "./features/auth/LoginPage";
 import { RegisterPage } from "./features/auth/RegisterPage";
 
@@ -25,6 +26,7 @@ const router = createBrowserRouter([
           { path: "members/:memberId", element: <MemberView /> },
           // 文档详情不设独立页面：点卡片开 DocumentPreviewDialog
           { path: "members/:memberId/documents", element: <MemberDocumentsView /> },
+          { path: "members/:memberId/conversations/:conversationId", element: <ConversationView /> },
         ],
       },
     ],

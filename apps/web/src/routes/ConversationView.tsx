@@ -1,0 +1,78 @@
+import { useParams } from "react-router-dom";
+import { RotateCcw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useMember } from "@/features/members/useMembers";
+import { useConversation } from "@/features/chat/useConversations";
+import { useChatStream } from "@/features/chat/useChatStream";
+import { MemberIdentityBar } from "@/features/chat/MemberIdentityBar";
+import { MessageList, mergeVisibleMessages } from "@/features/chat/MessageList";
+import { Composer } from "@/features/chat/Composer";
+
+/**
+ * 会话页（任务 8 基础版）：成员身份条 + 消息列表 + 输入框。
+ * 上传 provider 由 AppShell 统一持有（key=memberId），本视图绝不重复创建。
+ * memberId/conversationId 只取自 URL 参数——两层 query 与流式请求都以此为唯一来源。
+ */
+export function ConversationView() {
+  const { memberId, conversationId } = useParams();
+  const { data: member, isLoading: memberLoading, isError: memberError } = useMember(memberId);
+  const {
+    data: conversation,
+    isLoading: conversationLoading,
+    isError: conversationError,
+    refetch,
+  } = useConversation(memberId, conversationId);
+  const chat = useChatStream(memberId, conversationId);
+
+  if (memberLoading || conversationLoading) {
+    return <div className="grid h-full place-items-center text-sm text-ink-soft">加载会话…</div>;
+  }
+
+  if (memberError || conversationError || !member || !conversation) {
+    return (
+      <div className="grid h-full place-items-center gap-3 p-6 text-center">
+        <p className="text-sm text-danger">会话不存在或无权访问</p>
+        <Button variant="outline" size="sm" onClick={() => void refetch()}>
+          <RotateCcw aria-hidden /> 重试
+        </Button>
+      </div>
+    );
+  }
+
+  const visibleMessages = mergeVisibleMessages(conversation.messages, chat.pendingTurn);
+  const isEmpty = conversation.messages.length === 0 && !chat.pendingTurn;
+
+  return (
+    <div className="mx-auto flex h-full w-full max-w-3xl min-w-0 flex-col px-4 pt-4 sm:px-6">
+      <MemberIdentityBar member={member} />
+      {isEmpty ? (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 p-6 text-center">
+          <p className="text-sm text-ink">还没有消息</p>
+          <p className="text-xs text-ink-soft">
+            在下方输入关于 {member.name} 健康资料的问题，回答会附带可溯源的引用。
+          </p>
+        </div>
+      ) : (
+        <MessageList
+          messages={visibleMessages}
+          draft={chat.pendingTurn?.draft ?? null}
+          isStreaming={chat.isStreaming}
+        />
+      )}
+      {chat.error && (
+        <div
+          role="alert"
+          className="mb-2 flex items-center justify-between gap-3 rounded-card border border-danger/30 bg-danger/5 px-4 py-2 text-sm text-danger"
+        >
+          <span className="min-w-0 truncate">请求失败（{chat.error}）</span>
+          <Button variant="outline" size="sm" onClick={chat.retry}>
+            重试
+          </Button>
+        </div>
+      )}
+      <div className="pb-4">
+        <Composer onSend={chat.send} disabled={chat.isStreaming} />
+      </div>
+    </div>
+  );
+}

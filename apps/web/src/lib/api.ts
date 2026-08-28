@@ -31,3 +31,30 @@ export const api = {
   patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),
   del: <T>(path: string) => request<T>("DELETE", path),
 };
+
+/**
+ * 流式请求辅助（SSE over fetch）：与 request() 同样的同域凭证语义，但返回原始
+ * Response 交给调用方的 ReadableStream reader 消费。聊天端点是 POST + SSE，
+ * 不能用 EventSource。非 2xx 一律按 ApiError 抛出——错误路径返回的是普通
+ * JSON `{ error: code }` 而不是事件流，必须先过这道门再开始读流。
+ */
+export async function streamRequest(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  const res = await fetch(path, {
+    method: "POST",
+    credentials: "include", // 同域 httpOnly Cookie 随请求带上
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    let code = `HTTP_${res.status}`;
+    try {
+      const j = (await res.json()) as { error?: string };
+      if (j.error) code = j.error;
+    } catch {
+      /* 非 JSON 错误体，用默认 code */
+    }
+    throw new ApiError(res.status, code);
+  }
+  return res;
+}
