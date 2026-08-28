@@ -170,7 +170,9 @@ export async function runChatTurn(deps: ChatRouteDeps, args: ChatTurnArgs, sink:
     });
     const context = buildChatPrompt({ member: retrieval.member, retrieval, history, question });
 
-    if (signal?.aborted) return; // 客户端已断开：不再开始模型轮，也不再补写任何行
+    // 客户端已断开：不再开始模型轮。步骤 ② 的 user 行已按规格入档（提问如实记录，中止不回删），
+    // 此处的语义是「不再追加 assistant 行、不发 message-complete」，而非「本轮零写入」。
+    if (signal?.aborted) return;
     const assistantId = crypto.randomUUID();
     await sink({ type: "message-start", message_id: assistantId });
 
@@ -238,6 +240,12 @@ export async function runChatTurn(deps: ChatRouteDeps, args: ChatTurnArgs, sink:
         token_usage: usage,
         created_at: nowMs,
       };
+      // 中止复查（用户裁定的产品语义）：流已完整结束（sawDone）的回答按「尽力而为持久化」处理——
+      // 内容已生成，落库让用户刷新后仍能看到，对用户有利。但「流结束后的 aborted 检查」与这条
+      // INSERT 之间仍是 TOCTOU 残窗，故在写入前再复查一次把窗口压到最小；任何非事务设计都无法
+      // 把残窗归零（复查通过后、INSERT 落盘前的中止仍会持久化），残留部分即按上述语义接受。
+      // 与其他中止路径一致：静默收束，不发 message-complete、不写 assistant。
+      if (signal?.aborted) return;
       const insert = await db
         .prepare(
           `INSERT INTO messages

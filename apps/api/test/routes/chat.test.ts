@@ -2,6 +2,8 @@ import { env, applyD1Migrations } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { app } from "../../src/index";
 import type { ChatStreamEvent } from "@medory/shared";
+import { runChatTurn, type ChatTurnSink } from "../../src/routes/chat";
+import type { ChatRouteDeps } from "../../src/types";
 import { createFakeVectorIndex, FakeLLMProvider, type FakeVectorIndex } from "../fakes";
 import { registerUser, createMemberFor } from "../helpers";
 
@@ -631,6 +633,67 @@ describe("中止与 finalize 竞态", () => {
     // 用户的提问保留（请求确实到达并写下 user 行）
     const rows = await messagesFor("conv-abort");
     expect(rows.map((r) => r.role)).toEqual(["user"]);
+  });
+
+  it("流结束后、assistant 落库前中止（残窗复查分支）：不写 assistant、不发 complete", async () => {
+    const u = await registerAndCreateMember("chat-abort-late@example.com", "妈妈");
+    await seedConversation({ id: "conv-late", memberId: u.memberId, userId: u.userId, updatedAt: 1000 });
+    fakeProvider.chatStreamResults = [
+      [
+        { type: "token", delta: "完整" },
+        { type: "token", delta: "回答" },
+        { type: "done", model: "fake-chat" },
+      ],
+    ];
+
+    // 中止时机必须精确落在「流结束后的 aborted 检查」与「INSERT assistant」之间。
+    // 编排在流式期间不取时间：末个 token 投递后的第一次 clock() 就是 finalize UPDATE，
+    // 以它为触发点断开客户端，即命中 INSERT 前的复查分支（HTTP 层无法确定性复现这个残窗）。
+    const controller = new AbortController();
+    let sawLastToken = false;
+    const clockBase = Date.now();
+    let clockTick = 0;
+    const deps: ChatRouteDeps = {
+      db: env.DB,
+      index: fakeIndex,
+      provider: fakeProvider,
+      clock: () => {
+        if (sawLastToken) controller.abort();
+        clockTick += 1;
+        return clockBase + clockTick;
+      },
+    };
+
+    const events: ChatStreamEvent[] = [];
+    const sink: ChatTurnSink = async (event) => {
+      events.push(event);
+      if (event.type === "token" && event.delta === "回答") sawLastToken = true;
+    };
+    await runChatTurn(
+      deps,
+      {
+        memberId: u.memberId,
+        userId: u.userId,
+        conversationId: "conv-late",
+        question: "问题",
+        signal: controller.signal,
+      },
+      sink
+    );
+
+    // 杀手本身必须生效：流真的走完了（两个 token 都投递），且中止确实发生过
+    expect(events.filter((e) => e.type === "token")).toHaveLength(2);
+    expect(sawLastToken).toBe(true);
+    expect(controller.signal.aborted).toBe(true);
+    // 中止路径静默收束：既无 complete 也无 error（有 error 说明抢在更早的中止检查上，残窗没被覆盖到）
+    expect(events.some((e) => e.type === "message-complete")).toBe(false);
+    expect(events.some((e) => e.type === "error")).toBe(false);
+    // finalize UPDATE 已执行（updated_at 被刷新）⇒ 中止确实落在残窗内，而不是流中途
+    const row = await convRow("conv-late");
+    expect(row!.updated_at).toBeGreaterThan(1000);
+    // 复查生效：assistant 行绝不落库，user 行照常保留
+    expect(await countAssistantMessages("conv-late")).toBe(0);
+    expect((await messagesFor("conv-late")).map((r) => r.role)).toEqual(["user"]);
   });
 
   it("finalize 前删除会话：CONVERSATION_GONE，不写 assistant 且级联清掉一切", async () => {
