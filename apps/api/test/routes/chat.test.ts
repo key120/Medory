@@ -423,16 +423,29 @@ describe("基础流与持久化", () => {
     expect(fakeProvider.chatStreamCalls[1].messages.filter((m) => m.content === "第二问")).toHaveLength(1);
   });
 
-  it("body 里伪造的 member_id 被忽略，落库只认 URL 可信成员", async () => {
+  it("body / query 里伪造的 member_id 被忽略，落库只认 URL 可信成员", async () => {
     const u = await registerAndCreateMember("chat-forge@example.com", "真成员");
     const forged = await registerAndCreateMember("chat-forge-target@example.com", "伪造目标");
     await seedConversation({ id: "conv-f", memberId: u.memberId, userId: u.userId });
 
-    const res = await post(u.cookie, u.memberId, "conv-f", { content: "问题", member_id: forged.memberId, memberId: forged.memberId });
+    // body 与 query 双管齐下伪造成员身份：两条通道都必须无效，唯一可信来源是 URL 段经守卫写入的 context。
+    const res = await app.request(
+      `/api/members/${u.memberId}/conversations/conv-f/messages?member_id=${forged.memberId}&memberId=${forged.memberId}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: u.cookie },
+        body: JSON.stringify({ content: "问题", member_id: forged.memberId, memberId: forged.memberId }),
+      },
+      env
+    );
     expect(res.status).toBe(200);
-    await readSse(res);
+    const events = await readSse(res);
+    // 这一轮必须真的走完并成对落库：否则下面两个 every() 会在空数组上真空为真，
+    // 「路由改读 body/query 的 member_id」这类变异就会静默存活（三条件哨兵 0 命中 → 零行）。
+    expect(events.at(-1)?.type).toBe("message-complete");
 
     const rows = await messagesFor("conv-f");
+    expect(rows.map((r) => r.role)).toEqual(["user", "assistant"]);
     expect(rows.every((r) => r.member_id === u.memberId)).toBe(true);
     expect(rows.every((r) => r.member_id !== forged.memberId)).toBe(true);
   });
