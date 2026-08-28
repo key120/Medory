@@ -63,7 +63,11 @@ export function MemberDocumentsView() {
               {activeParseCount} 份解析中
             </span>
           )}
-          {createError && <p className="text-sm text-danger">新建会话失败，请重试</p>}
+          {createError && (
+            <p role="alert" className="text-sm text-danger">
+              新建会话失败，请重试
+            </p>
+          )}
           <Button variant="outline" size="sm" onClick={handleCreateConversation} disabled={createConversation.isPending}>
             <MessageSquarePlus className="mr-2 h-4 w-4" aria-hidden />
             新建会话

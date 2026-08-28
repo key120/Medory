@@ -66,8 +66,10 @@ export function ConversationView() {
           className="mb-2 flex items-center justify-between gap-3 rounded-card border border-danger/30 bg-danger/5 px-4 py-2 text-sm text-danger"
         >
           <span className="min-w-0 truncate">请求失败（{chat.error}）</span>
+          {/* 文案对齐真实行为：后端在流开始前已落库 user 行，此处是「重新提出同一问题」
+              （会新增一条 user 行），不是幂等重发——所以不叫「重试」。 */}
           <Button variant="outline" size="sm" onClick={chat.retry}>
-            重试
+            重新提问
           </Button>
         </div>
       )}

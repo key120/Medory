@@ -61,7 +61,11 @@ export function MemberView() {
             {activeParseCount} 份资料解析中
           </span>
         )}
-        {createError && <p className="text-sm text-danger">新建会话失败，请重试</p>}
+        {createError && (
+          <p role="alert" className="text-sm text-danger">
+            新建会话失败，请重试
+          </p>
+        )}
       </div>
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <InfoCard label="性别" value={genderLabel(member.gender)} />

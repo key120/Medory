@@ -209,4 +209,18 @@ describe("MemberView", () => {
       expect(navigate).toHaveBeenCalledWith("/members/member-1/conversations/conv-9")
     );
   });
+
+  it("新建会话失败时用 role=alert 播报错误，且不导航到会话路由", async () => {
+    // mockRejectedValueOnce：只影响本例，不把拒绝态渗到同文件后续用例
+    createConversation.mockRejectedValueOnce(new Error("NETWORK"));
+    navigate.mockClear();
+    const user = userEvent.setup();
+    renderView();
+
+    await user.click(screen.getByRole("button", { name: /新建会话/ }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("新建会话失败");
+    expect(navigate).not.toHaveBeenCalled();
+  });
 });

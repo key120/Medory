@@ -110,14 +110,15 @@ describe("ConversationView", () => {
     expect(screen.getByRole("textbox", { name: /输入健康问题/ })).toBeTruthy();
   });
 
-  it("流式错误显示稳定 code 并提供重试", async () => {
+  it("流式错误显示稳定 code 并提供「重新提问」（非幂等重发，文案不叫重试）", async () => {
     const retry = vi.fn();
     const user = userEvent.setup();
     vi.mocked(useChatStream).mockReturnValue(chatMock({ error: "LLM_STREAM_INVALID", retry }) as never);
     render(<ConversationView />);
 
     expect(screen.getByRole("alert").textContent).toContain("LLM_STREAM_INVALID");
-    await user.click(screen.getByRole("button", { name: /重试/ }));
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "重新提问" }));
     expect(retry).toHaveBeenCalledTimes(1);
   });
 

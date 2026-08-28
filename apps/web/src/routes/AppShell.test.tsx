@@ -300,6 +300,9 @@ describe("AppShell member management", () => {
     for (const button of buttons) {
       expect((button as HTMLButtonElement).disabled).toBe(false);
     }
+    // 附带守卫（原 /会话/ 断言的意图）：会话入口只属于成员视图，shell 层不得回归出
+    // 一个「新建会话」按钮——它拿不到当前会话上下文。
+    expect(screen.queryByRole("button", { name: /新建会话/ })).toBeNull();
   });
 });
 

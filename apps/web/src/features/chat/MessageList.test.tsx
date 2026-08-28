@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Citation, Message } from "@medory/shared";
@@ -74,6 +74,12 @@ describe("mergeVisibleMessages", () => {
 });
 
 describe("MessageList", () => {
+  // useDocument 是模块级 mock：每例前复位成确定的加载态，避免上一例的返回值渗到下一例
+  // （姿势对齐 CitationPreviewDrawer.test.tsx 的 beforeEach）。
+  beforeEach(() => {
+    vi.mocked(useDocument).mockReturnValue({ data: undefined, isLoading: true } as never);
+  });
+
   it("逐一渲染消息气泡", () => {
     render(<MessageList messages={[message("a", "user", "问题"), message("b", "assistant", "回答")]} />);
 

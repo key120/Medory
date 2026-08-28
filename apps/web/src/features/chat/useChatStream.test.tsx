@@ -69,6 +69,27 @@ function hangingResponse(): Response {
   );
 }
 
+/** 手动可控的流：测试自己决定每一段何时到达，用于制造「旧流迟到的帧」。 */
+function manualResponse(): { response: Response; push: (text: string) => void; close: () => void } {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+  });
+  return {
+    response: new Response(stream),
+    push: (text) => controller.enqueue(new TextEncoder().encode(text)),
+    close: () => {
+      try {
+        controller.close();
+      } catch {
+        /* 已被取消/释放 */
+      }
+    },
+  };
+}
+
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn());
 });
@@ -100,6 +121,54 @@ describe("useChatStream", () => {
 
     await waitFor(() => expect(result.current.isStreaming).toBe(false));
     expect(capturedSignal?.aborted ?? false).toBe(true);
+  });
+
+  it("切换成员时中止旧流，且旧流迟到的 token/终帧不写进新成员的状态", async () => {
+    // 上一条覆盖的是「同成员换会话」；这里换的是**成员**维度，并从另一角度证伪：
+    // 旧流即便在切换后继续吐帧，也绝不能把上一位成员的正文渗进当前成员的界面
+    // （第 3 道防线在前端的对偶：宁可丢弃，不可串档）。
+    const signals: Array<AbortSignal | undefined> = [];
+    const manual = manualResponse();
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      signals.push(init?.signal ?? undefined);
+      return Promise.resolve(manual.response);
+    });
+    const qc = new QueryClient();
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    const { result, rerender } = renderHook(
+      ({ memberId, conversationId }: { memberId: string; conversationId: string }) =>
+        useChatStream(memberId, conversationId),
+      { wrapper: wrapper(qc), initialProps: { memberId: "member-a", conversationId: "conv-a" } }
+    );
+
+    await act(async () => {
+      void result.current.send("成员 A 的问题");
+    });
+    // 先让一个 token 真正落进草稿：证明旧流确实活着，后面的「迟到帧」断言才不是真空成立
+    await act(async () => {
+      manual.push(frame("token", { type: "token", delta: "A 的" }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(result.current.pendingTurn?.draft).toBe("A 的");
+
+    rerender({ memberId: "member-b", conversationId: "conv-a" });
+
+    await waitFor(() => expect(result.current.isStreaming).toBe(false));
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted ?? false).toBe(true);
+    expect(result.current.pendingTurn).toBeNull();
+
+    // 旧流的迟到帧（含成员 A 的数值与终帧）：既不进草稿，也不失效任何缓存
+    await act(async () => {
+      manual.push(frame("token", { type: "token", delta: "血糖 13.7" }));
+      manual.push(frame("message-complete", { type: "message-complete", message: assistantMessage }));
+      manual.close();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(result.current.pendingTurn).toBeNull();
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
   it("切换会话后旧流不触发会话缓存失效", async () => {
