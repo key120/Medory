@@ -143,6 +143,10 @@ function renderShell(path = "/") {
             <Route path="/" element={<AppShell />}>
               <Route path="members/:memberId" element={<p>成员内容</p>} />
               <Route path="members/:memberId/documents" element={<p>资料内容</p>} />
+              <Route
+                path="members/:memberId/conversations/:conversationId"
+                element={<p>会话内容</p>}
+              />
             </Route>
           </Route>
         </Routes>
@@ -180,7 +184,7 @@ describe("AppShell member management", () => {
     expect(screen.getByText("正在编辑：妈妈")).toBeTruthy();
   });
 
-  it("shows expand, create, and member-menu icon buttons when collapsed", async () => {
+  it("shows expand, create, search, and member-menu icon buttons when collapsed", async () => {
     const user = userEvent.setup();
     renderShell("/members/member-a");
 
@@ -188,6 +192,7 @@ describe("AppShell member management", () => {
 
     expect(screen.getByRole("button", { name: "展开侧栏" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "新建档案" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "搜索" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "打开档案菜单" })).toBeTruthy();
   });
 
@@ -287,7 +292,67 @@ describe("AppShell member management", () => {
   it("does not render a disabled placeholder for the M3 conversation action", () => {
     renderShell("/members/member-a");
 
-    // 预留布局但不放假按钮
-    expect(screen.queryByRole("button", { name: /会话/ })).toBeNull();
+    // 预留布局但不放假按钮。搜索入口（M3 任务 10）的标题含「会话」二字是正常的；
+    // 该断言的意图是：shell 里任何按钮都必须是真实功能，不允许 disabled 占位。
+    // （本项目未装 jest-dom，用原生 disabled 属性断言。）
+    const buttons = screen.getAllByRole("button");
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons) {
+      expect((button as HTMLButtonElement).disabled).toBe(false);
+    }
+  });
+});
+
+describe("AppShell 搜索入口", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(useMe).mockReturnValue({ data: { user: { email: "owner@example.com" } } } as never);
+    vi.mocked(useLogout).mockReturnValue({ mutate: vi.fn() } as never);
+    setMembers([memberA, memberB]);
+  });
+
+  it("展开态在新建档案下方提供搜索框样入口", () => {
+    renderShell("/members/member-a");
+
+    expect(screen.getByRole("button", { name: "搜索档案 / 会话 / 资料" })).toBeTruthy();
+  });
+
+  it("搜索结果点击会话子项后导航到成员作用域深路由并关闭弹层", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (path: unknown) => {
+        if (String(path).startsWith("/api/search")) {
+          return new Response(
+            JSON.stringify({
+              members: [],
+              conversations: [
+                { id: "conv-1", member_id: "member-a", member_name: "妈妈", title: "血糖咨询" },
+              ],
+              documents: [],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      })
+    );
+
+    const user = userEvent.setup({ delay: null });
+    renderShell("/");
+
+    await user.click(screen.getByRole("button", { name: "搜索档案 / 会话 / 资料" }));
+    const input = await screen.findByLabelText("搜索档案、会话、资料");
+    await user.type(input, "血糖");
+    await waitFor(() => expect(screen.getByRole("button", { name: /血糖咨询/ })).toBeTruthy());
+
+    await user.click(screen.getByRole("button", { name: /血糖咨询/ }));
+
+    await waitFor(() => expect(pathText()).toBe("/members/member-a/conversations/conv-1"));
+    expect(screen.queryByLabelText("搜索档案、会话、资料")).toBeNull();
   });
 });

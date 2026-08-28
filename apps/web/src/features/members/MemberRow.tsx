@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { NavLink, useMatch } from "react-router-dom";
-import { ChevronDown, ChevronRight, FolderHeart, User } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderHeart, MessageSquare, User } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
 import { cn } from "@/lib/utils";
+import { useConversations } from "@/features/chat/useConversations";
 import { MemberActionsMenu, type MemberActionCallbacks } from "./MemberActionsMenu";
 
 interface MemberRowProps extends MemberActionCallbacks {
@@ -20,19 +21,29 @@ export function MemberRow({
 }: MemberRowProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const hasDocuments = member.document_count > 0;
-  // 已在该成员的资料深路由上时默认展开，让用户看清自己在哪
+  const hasConversations = member.conversation_count > 0;
+  // 已在该成员的资料/会话深路由上时默认展开，让用户看清自己在哪
   const onDocumentsRoute = useMatch(`/members/${member.id}/documents`) !== null;
-  const [expanded, setExpanded] = useState(onDocumentsRoute);
-  const showChildren = hasDocuments && (expanded || onDocumentsRoute);
+  const onConversationsRoute = useMatch(`/members/${member.id}/conversations/*`) !== null;
+  const [expanded, setExpanded] = useState(onDocumentsRoute || onConversationsRoute);
+  const showChildren =
+    (hasDocuments || hasConversations) && (expanded || onDocumentsRoute || onConversationsRoute);
+  // 会话列表按需取：只在「咨询会话」节点可见且确有会话时才请求，
+  // 折叠树里几十个成员行也不会各自发一遍会话列表请求。
+  const { data: conversations = [] } = useConversations(member.id, {
+    enabled: showChildren && hasConversations,
+  });
 
   return (
     <div>
       <div className="group relative flex items-center rounded-lg">
-        {hasDocuments ? (
+        {hasDocuments || hasConversations ? (
           <button
             type="button"
             onClick={() => setExpanded((value) => !value)}
-            aria-label={`${expanded || onDocumentsRoute ? "收起" : "展开"} ${member.name} 的二级目录`}
+            aria-label={`${
+              expanded || onDocumentsRoute || onConversationsRoute ? "收起" : "展开"
+            } ${member.name} 的二级目录`}
             aria-expanded={showChildren}
             className="ml-1 flex h-6 w-5 shrink-0 items-center justify-center rounded text-white/50 transition-colors hover:text-white"
           >
@@ -79,7 +90,7 @@ export function MemberRow({
         </div>
       </div>
 
-      {showChildren && (
+      {showChildren && hasDocuments && (
         <NavLink
           to={`/members/${member.id}/documents`}
           onClick={onNavigate}
@@ -94,6 +105,36 @@ export function MemberRow({
           <span className="truncate">健康资料</span>
           <span className="ml-auto tabular-nums text-xs text-white/50">{member.document_count}</span>
         </NavLink>
+      )}
+
+      {showChildren && hasConversations && (
+        <div>
+          {/* 会话没有独立索引页（成员/会话路由直达详情），所以这里只是分组标题，
+              不做成链到不存在页面的链接；计数读成员列表回传的 conversation_count，
+              不依赖子项列表是否已加载。 */}
+          <div className="ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-white/70">
+            <MessageSquare className="h-4 w-4 shrink-0" aria-hidden />
+            <span className="truncate">咨询会话</span>
+            <span className="ml-auto tabular-nums text-xs text-white/50">
+              {member.conversation_count}
+            </span>
+          </div>
+          {conversations.map((conv) => (
+            <NavLink
+              key={conv.id}
+              to={`/members/${member.id}/conversations/${conv.id}`}
+              onClick={onNavigate}
+              className={({ isActive }) =>
+                cn(
+                  "ml-11 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-white/70 transition-colors hover:bg-white/10 hover:text-white",
+                  isActive && "bg-white/15 text-white"
+                )
+              }
+            >
+              <span className="truncate">{conv.title}</span>
+            </NavLink>
+          ))}
+        </div>
       )}
     </div>
   );

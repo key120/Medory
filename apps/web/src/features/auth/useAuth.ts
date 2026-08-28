@@ -36,9 +36,9 @@ export function useRegister() {
 }
 
 /**
- * 登出/账号切换时清空一切随认证身份而来的缓存。documents/document、members/member
- * 与 conversations/conversation 同属一个安全边界：漏掉任一类都可能让下一个登录用户
- * 短暂看到上一个账号的数据（会话标题与消息同样随账号而来）。
+ * 登出/账号切换时清空一切随认证身份而来的缓存。documents/document、members/member、
+ * conversations/conversation 与 search 同属一个安全边界：漏掉任一类都可能让下一个
+ * 登录用户短暂看到上一个账号的数据（搜索结果聚合成员名/会话标题/文件名，同样随账号而来）。
  */
 export function clearAuthenticatedQueries(qc: QueryClient) {
   qc.removeQueries({ queryKey: ["members"] });
@@ -47,6 +47,7 @@ export function clearAuthenticatedQueries(qc: QueryClient) {
   qc.removeQueries({ queryKey: ["document"] });
   qc.removeQueries({ queryKey: ["conversations"] });
   qc.removeQueries({ queryKey: ["conversation"] });
+  qc.removeQueries({ queryKey: ["search"] });
   qc.setQueryData(["me"], null);
 }
 

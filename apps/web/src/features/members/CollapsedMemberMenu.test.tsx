@@ -1,8 +1,9 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MemberSummary } from "@medory/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConversationSummary, MemberSummary } from "@medory/shared";
 import { CollapsedMemberMenu } from "./CollapsedMemberMenu";
 
 const members: MemberSummary[] = [
@@ -42,11 +43,23 @@ const members: MemberSummary[] = [
   },
 ];
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 function LocationProbe() {
   return <output aria-label="当前路由">{useLocation().pathname}</output>;
 }
+
+// MemberRow 现在按需拉会话列表（useConversations → useQuery），渲染必须包
+// QueryClientProvider；fetch 默认 stub 成空列表，会话用例的 beforeEach 再覆盖。
+beforeEach(() => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }))
+  );
+});
 
 function renderMenu({
   values = members,
@@ -57,19 +70,22 @@ function renderMenu({
   onEdit?: ReturnType<typeof vi.fn>;
   onDelete?: ReturnType<typeof vi.fn>;
 } = {}) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
-    <MemoryRouter
-      initialEntries={["/members/member-a"]}
-      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-    >
-      <CollapsedMemberMenu
-        members={values}
-        activeMemberId="member-a"
-        onEdit={onEdit}
-        onDelete={onDelete}
-      />
-      <LocationProbe />
-    </MemoryRouter>
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter
+        initialEntries={["/members/member-a"]}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <CollapsedMemberMenu
+          members={values}
+          activeMemberId="member-a"
+          onEdit={onEdit}
+          onDelete={onDelete}
+        />
+        <LocationProbe />
+      </MemoryRouter>
+    </QueryClientProvider>
   );
 
   return { onEdit, onDelete };
@@ -160,5 +176,50 @@ describe("CollapsedMemberMenu 健康资料入口", () => {
 
     const link = screen.getByRole("link", { name: /健康资料/ });
     expect(link.getAttribute("href")).toBe("/members/member-a/documents");
+  });
+});
+
+describe("CollapsedMemberMenu 咨询会话子路径", () => {
+  const convList: ConversationSummary[] = [
+    {
+      id: "conv-a",
+      member_id: "member-a",
+      title: "血糖咨询",
+      created_at: 1,
+      updated_at: 2,
+      message_count: 4,
+    },
+  ];
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(convList), { status: 200 }))
+    );
+  });
+
+  it("count > 0 的成员在收起菜单里可展开会话子项，点击导航到深路由并关闭弹层", async () => {
+    const user = userEvent.setup();
+    renderMenu({ values: [{ ...members[0], conversation_count: 1 }] });
+
+    await user.click(screen.getByRole("button", { name: "打开档案菜单" }));
+    await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
+    await waitFor(() => expect(screen.getByRole("link", { name: "血糖咨询" })).toBeTruthy());
+
+    await user.click(screen.getByRole("link", { name: "血糖咨询" }));
+
+    expect(screen.getByLabelText("当前路由").textContent).toBe(
+      "/members/member-a/conversations/conv-a"
+    );
+    expect(screen.queryByText("健康档案")).toBeNull();
+  });
+
+  it("会话数为 0 的成员在收起菜单里不显示咨询会话", async () => {
+    const user = userEvent.setup();
+    renderMenu();
+
+    await user.click(screen.getByRole("button", { name: "打开档案菜单" }));
+
+    expect(screen.queryByText("咨询会话")).toBeNull();
   });
 });

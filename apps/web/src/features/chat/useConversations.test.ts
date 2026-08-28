@@ -55,6 +55,28 @@ describe("useConversations", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it("options.enabled 为 false 时不发请求（成员树按需收紧，折叠树零额外请求）", async () => {
+    const qc = new QueryClient();
+    renderHook(() => useConversations("member-a", { enabled: false }), { wrapper: wrapper(qc) });
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("options.enabled 为 true 时照常请求", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }));
+    const qc = new QueryClient();
+    const { result } = renderHook(() => useConversations("member-a", { enabled: true }), {
+      wrapper: wrapper(qc),
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/members/member-a/conversations",
+      expect.objectContaining({ credentials: "include" })
+    );
+  });
 });
 
 describe("useConversation", () => {

@@ -47,4 +47,27 @@ describe("clearAuthenticatedQueries", () => {
     expect(queryClient.getQueryData(["conversation", "member-a", "conv-1"])).toBeUndefined();
     expect(queryClient.getQueryData(["me"])).toBeNull();
   });
+
+  it("登出时同时删除搜索结果缓存（搜索聚合成员名/会话标题/文件名等敏感元数据）", () => {
+    // searchQueryKey(q) = ["search", q]：按 q 维度全部清除，
+    // 漏清会让下一个登录用户搜到上一个账号的档案/会话/资料元数据。
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["me"], { user: { id: "user-a" } });
+    queryClient.setQueryData(["search", "妈妈"], {
+      members: [{ id: "member-a", name: "A 的妈妈" }],
+      conversations: [],
+      documents: [],
+    });
+    queryClient.setQueryData(["search", "血糖"], {
+      members: [],
+      conversations: [{ id: "conv-1", member_id: "member-a", member_name: "A 的妈妈", title: "A 的会话" }],
+      documents: [],
+    });
+
+    clearAuthenticatedQueries(queryClient);
+
+    expect(queryClient.getQueryData(["search", "妈妈"])).toBeUndefined();
+    expect(queryClient.getQueryData(["search", "血糖"])).toBeUndefined();
+    expect(queryClient.getQueryData(["me"])).toBeNull();
+  });
 });

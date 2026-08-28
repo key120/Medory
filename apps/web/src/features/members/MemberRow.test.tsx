@@ -1,8 +1,10 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MemberSummary } from "@medory/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConversationSummary, MemberSummary } from "@medory/shared";
 import { MemberRow } from "./MemberRow";
 
 const members: MemberSummary[] = [
@@ -48,13 +50,24 @@ function LocationProbe() {
 
 afterEach(cleanup);
 
+// MemberRow 现在按需拉会话列表（useConversations → useQuery），渲染必须包 QueryClientProvider；
+// fetch 由各 describe 自行 stub。
+function withQueryClient(ui: ReactElement) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>;
+}
+
 function renderRows(onEdit = vi.fn(), onDelete = vi.fn()) {
   render(
-    <MemoryRouter initialEntries={["/members/member-a"]}>
-      <MemberRow member={members[0]} active onEdit={onEdit} onDelete={onDelete} />
-      <MemberRow member={members[1]} active={false} onEdit={onEdit} onDelete={onDelete} />
-      <LocationProbe />
-    </MemoryRouter>
+    withQueryClient(
+      <MemoryRouter initialEntries={["/members/member-a"]}>
+        <MemberRow member={members[0]} active onEdit={onEdit} onDelete={onDelete} />
+        <MemberRow member={members[1]} active={false} onEdit={onEdit} onDelete={onDelete} />
+        <LocationProbe />
+      </MemoryRouter>
+    )
   );
 
   return { onEdit, onDelete };
@@ -105,10 +118,12 @@ describe("MemberRow", () => {
 describe("MemberRow 健康资料二级目录", () => {
   function renderOne(member: MemberSummary, path = "/members/member-a") {
     render(
-      <MemoryRouter initialEntries={[path]}>
-        <MemberRow member={member} active onEdit={vi.fn()} onDelete={vi.fn()} />
-        <LocationProbe />
-      </MemoryRouter>
+      withQueryClient(
+        <MemoryRouter initialEntries={[path]}>
+          <MemberRow member={member} active onEdit={vi.fn()} onDelete={vi.fn()} />
+          <LocationProbe />
+        </MemoryRouter>
+      )
     );
   }
 
@@ -151,5 +166,122 @@ describe("MemberRow 健康资料二级目录", () => {
     renderOne(withDocs);
 
     expect(screen.getByRole("link", { name: /妈妈/ }).getAttribute("href")).toBe("/members/member-a");
+  });
+});
+
+describe("MemberRow 咨询会话二级目录", () => {
+  const withConv: MemberSummary = { ...members[0], conversation_count: 2 };
+  const withBoth: MemberSummary = { ...members[0], document_count: 3, conversation_count: 2 };
+
+  const convList: ConversationSummary[] = [
+    {
+      id: "conv-a",
+      member_id: "member-a",
+      title: "血糖咨询",
+      created_at: 1,
+      updated_at: 2,
+      message_count: 4,
+    },
+    {
+      id: "conv-b",
+      member_id: "member-a",
+      title: "血压随访",
+      created_at: 3,
+      updated_at: 4,
+      message_count: 2,
+    },
+  ];
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(convList), { status: 200 }))
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function renderOne(member: MemberSummary, path = "/members/member-a") {
+    render(
+      withQueryClient(
+        <MemoryRouter initialEntries={[path]}>
+          <MemberRow member={member} active onEdit={vi.fn()} onDelete={vi.fn()} />
+          <LocationProbe />
+        </MemoryRouter>
+      )
+    );
+  }
+
+  it("conversation_count 为 0 时不显示咨询会话节点", () => {
+    renderOne(members[0]);
+
+    expect(screen.queryByText("咨询会话")).toBeNull();
+  });
+
+  it("conversation_count > 0 时可展开出咨询会话目录、计数与子项链接", async () => {
+    const user = userEvent.setup();
+    renderOne(withConv);
+
+    await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
+
+    expect(screen.getByText("咨询会话")).toBeTruthy();
+    const links = await waitFor(() => [
+      screen.getByRole("link", { name: "血糖咨询" }),
+      screen.getByRole("link", { name: "血压随访" }),
+    ]);
+    expect(links[0].getAttribute("href")).toBe("/members/member-a/conversations/conv-a");
+    expect(links[1].getAttribute("href")).toBe("/members/member-a/conversations/conv-b");
+    expect(screen.getByText("2")).toBeTruthy();
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      "/api/members/member-a/conversations",
+      expect.objectContaining({ credentials: "include" })
+    );
+  });
+
+  it("在会话深路由上默认展开并发出会话列表请求", async () => {
+    renderOne(withConv, "/members/member-a/conversations/conv-a");
+
+    expect(screen.getByText("咨询会话")).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "血糖咨询" }).getAttribute("href")).toBe(
+        "/members/member-a/conversations/conv-a"
+      )
+    );
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      "/api/members/member-a/conversations",
+      expect.anything()
+    );
+  });
+
+  it("点击会话子项导航到成员作用域深路由", async () => {
+    const user = userEvent.setup();
+    renderOne(withConv);
+
+    await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
+    await user.click(await screen.findByRole("link", { name: "血糖咨询" }));
+
+    expect(screen.getByLabelText("当前路由").textContent).toBe(
+      "/members/member-a/conversations/conv-a"
+    );
+  });
+
+  it("未展开时不请求会话列表（折叠树零额外请求）", async () => {
+    renderOne(withConv);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  });
+
+  it("同时有资料与会话时两个二级目录并列展示", async () => {
+    const user = userEvent.setup();
+    renderOne(withBoth);
+
+    await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
+
+    expect(screen.getByRole("link", { name: /健康资料/ })).toBeTruthy();
+    expect(screen.getByText("咨询会话")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "血糖咨询" })).toBeTruthy();
   });
 });

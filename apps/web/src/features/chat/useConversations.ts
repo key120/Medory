@@ -9,11 +9,16 @@ export const conversationsQueryKey = (memberId?: string) => ["conversations", me
 export const conversationQueryKey = (memberId?: string, conversationId?: string) =>
   ["conversation", memberId, conversationId] as const;
 
-export function useConversations(memberId: string | undefined) {
+export function useConversations(
+  memberId: string | undefined,
+  options?: { enabled?: boolean }
+) {
   return useQuery<ConversationSummary[]>({
     queryKey: conversationsQueryKey(memberId),
     queryFn: () => api.get<ConversationSummary[]>(`/api/members/${memberId}/conversations`),
-    enabled: Boolean(memberId),
+    // 默认行为不变；成员树的二级目录用 options.enabled 把请求收紧到「节点可见」，
+    // 否则侧栏每个成员行都会无条件拉一遍会话列表（N+1）。
+    enabled: options?.enabled ?? Boolean(memberId),
   });
 }
 

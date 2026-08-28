@@ -7,6 +7,7 @@ import { documents } from "./routes/documents";
 import { documentEvents } from "./routes/document-events";
 import { conversations } from "./routes/conversations";
 import { chat } from "./routes/chat";
+import { search } from "./routes/search";
 import { requireAuth } from "./middleware/require-auth";
 import { handleParseQueue } from "./queue";
 
@@ -37,6 +38,13 @@ app.route("/api/members/:memberId/documents", documents);
 // 与 documentEvents 先于 documents 同一原则：静态子路径绝不落在通配路由之后。
 app.route("/api/members/:memberId/conversations", chat);
 app.route("/api/members/:memberId/conversations", conversations);
+
+// 元数据搜索：独立前缀 /api/search，与 /api/members 的 :memberId 通配互不重叠。
+// 与 members 同一「双保险」写法：根路径与子路径各自覆盖 requireAuth——当前只有
+// GET /，但未来若加子路径，通配守卫已经就位，不会出现漏认证的列表式路径。
+app.use("/api/search", requireAuth);
+app.use("/api/search/*", requireAuth);
+app.route("/api/search", search);
 
 // 同一个 Worker 既是 HTTP 入口也是 Queue consumer。app.fetch 本身即合法 handler，
 // 不要 .bind(app)（Hono 官方组合示例即 fetch: app.fetch）。route/use 全部装配完毕后再建对象。

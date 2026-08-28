@@ -10,6 +10,7 @@ import { CollapsedMemberMenu } from "@/features/members/CollapsedMemberMenu";
 import { MemberFormDialog } from "@/features/members/MemberFormDialog";
 import { DeleteMemberDialog } from "@/features/members/DeleteMemberDialog";
 import { UploadProvider } from "@/features/documents/UploadProvider";
+import { SearchPopover } from "@/features/search/SearchPopover";
 import { EmptyState } from "./EmptyState";
 
 // 内容区不再有顶部工具带：上传入口由各视图自己就近提供（成员页「最近资料」行、
@@ -100,6 +101,8 @@ export function AppShell() {
               >
                 <Plus className="h-5 w-5" />
               </button>
+              {/* 搜索入口在侧栏（内容区不回添工具带）；收起态与展开态共用同一弹层内容 */}
+              <SearchPopover variant="icon" />
               <CollapsedMemberMenu
                 members={members}
                 activeMemberId={memberId}
@@ -112,7 +115,7 @@ export function AppShell() {
 
         {!collapsed && (
           <>
-            <div className="px-3 pb-2">
+            <div className="space-y-2 px-3 pb-2">
               <button
                 type="button"
                 onClick={() => setCreateOpen(true)}
@@ -120,6 +123,8 @@ export function AppShell() {
               >
                 <Plus className="h-4 w-4" /> 新建档案
               </button>
+              {/* 搜索框样按钮：与新档案按钮同款底色，弹层向下展开 */}
+              <SearchPopover variant="field" />
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-2">
               {isLoading ? (
