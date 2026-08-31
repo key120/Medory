@@ -66,6 +66,87 @@ describe("OpenAICompatibleProvider", () => {
     const provider = new OpenAICompatibleProvider(testConfig);
     await expect(provider.embed(["a", "b"])).rejects.toThrow("EMBEDDING_COUNT_MISMATCH");
   });
+
+  it("非流式请求首次 429 时遵守 Retry-After 秒数、等待后只重试一次并成功", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("rate limited: 患者张三", { status: 429, headers: { "Retry-After": "2" } }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "ok" } }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const provider = new OpenAICompatibleProvider(testConfig, { sleep, now: () => 0 });
+
+    await expect(provider.chat([{ role: "user", content: "hi" }])).resolves.toBe("ok");
+
+    expect(sleep).toHaveBeenCalledOnce();
+    expect(sleep).toHaveBeenCalledWith(2_000, undefined);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("Retry-After HTTP-date 按注入时钟换算等待毫秒", async () => {
+    const now = Date.parse("2026-08-31T06:00:00.000Z");
+    const retryAt = new Date(now + 5_000).toUTCString();
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": retryAt } }))
+        .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "ok" } }] }))
+    );
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const provider = new OpenAICompatibleProvider(testConfig, { sleep, now: () => now });
+
+    await provider.chat([]);
+
+    expect(sleep).toHaveBeenCalledWith(5_000, undefined);
+  });
+
+  it.each([undefined, "not-a-delay", "-1"])(
+    "Retry-After 缺失或无效（%s）时使用 60 秒默认等待",
+    async (retryAfter) => {
+      const headers = retryAfter === undefined ? undefined : { "Retry-After": retryAfter };
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response(null, { status: 429, headers }))
+          .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "ok" } }] }))
+      );
+      const sleep = vi.fn().mockResolvedValue(undefined);
+      const provider = new OpenAICompatibleProvider(testConfig, { sleep, now: () => 0 });
+
+      await provider.chat([]);
+
+      expect(sleep).toHaveBeenCalledWith(60_000, undefined);
+    }
+  );
+
+  it("第二次仍为 429 时恰好请求两次并只暴露稳定码", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("首次响应含患者张三", { status: 429, headers: { "Retry-After": "0" } }))
+      .mockResolvedValueOnce(new Response("二次响应含患者李四", { status: 429 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const provider = new OpenAICompatibleProvider(testConfig, { sleep, now: () => 0 });
+
+    await expect(provider.chat([])).rejects.toThrow(/^LLM_HTTP_429$/);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledTimes(1);
+  });
+
+  it("非 429 HTTP 错误立即失败且不退避重试", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("upstream 机密详情", { status: 502 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const provider = new OpenAICompatibleProvider(testConfig, { sleep, now: () => 0 });
+
+    await expect(provider.chat([])).rejects.toThrow(/^LLM_HTTP_502$/);
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(sleep).not.toHaveBeenCalled();
+  });
 });
 
 describe("buildTranscribePrompt", () => {

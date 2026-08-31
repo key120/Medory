@@ -7,13 +7,61 @@ type StreamChunk = {
   usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
 };
 
+export interface OpenAICompatibleRuntime {
+  sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  now: () => number;
+}
+
+const DEFAULT_RETRY_AFTER_MS = 60_000;
+// Provider 层只补一次退避；parser/Queue 仍有各自的重试语义，不能在这里再叠加指数重试次数，
+// 否则一个 429 会被多个层级放大成请求风暴。Retry-After 是上游窗口的唯一可信等待提示。
+const MAX_HTTP_ATTEMPTS = 2;
+
+const defaultRuntime: OpenAICompatibleRuntime = {
+  sleep: (ms, signal) =>
+    new Promise<void>((resolve, reject) => {
+      const abortError = () => {
+        const error = new Error("The operation was aborted");
+        error.name = "AbortError";
+        return error;
+      };
+      if (signal?.aborted) {
+        reject(abortError());
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(abortError());
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    }),
+  now: () => Date.now(),
+};
+
+function retryAfterMs(response: Response, now: number): number {
+  const value = response.headers.get("Retry-After");
+  if (!value) return DEFAULT_RETRY_AFTER_MS;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return seconds >= 0 ? seconds * 1_000 : DEFAULT_RETRY_AFTER_MS;
+  const date = Date.parse(value);
+  if (Number.isFinite(date)) return Math.max(0, date - now);
+  return DEFAULT_RETRY_AFTER_MS;
+}
+
 /**
  * OpenAI 兼容协议适配层（规格 9.1）：只做协议转换，不读环境、不拼 provider 直连 URL。
  * base URL 固定取 AI Gateway 的 {.../compat} 统一端点；model 用 {provider}/{model} 形式。
  * 安全红线：不得把 API key、图片 base64、完整医疗文本写日志；错误信息只能是稳定码。
  */
 export class OpenAICompatibleProvider implements LLMProvider {
-  constructor(private readonly config: LLMConfig) {}
+  constructor(
+    private readonly config: LLMConfig,
+    private readonly runtime: OpenAICompatibleRuntime = defaultRuntime
+  ) {}
 
   async chat(messages: LLMMessage[], options?: ChatOptions): Promise<string> {
     const body: Record<string, unknown> = {
@@ -156,16 +204,22 @@ export class OpenAICompatibleProvider implements LLMProvider {
   }
 
   private async post(capability: CapabilityConfig, path: string, body: unknown): Promise<unknown> {
-    const response = await fetch(`${capability.baseUrl}${path}`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${capability.apiKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) throw new Error(`LLM_HTTP_${response.status}`);
-    return response.json();
+    for (let attempt = 0; attempt < MAX_HTTP_ATTEMPTS; attempt += 1) {
+      const response = await fetch(`${capability.baseUrl}${path}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${capability.apiKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+      if (response.ok) return response.json();
+      if (response.status !== 429 || attempt + 1 === MAX_HTTP_ATTEMPTS) {
+        throw new Error(`LLM_HTTP_${response.status}`);
+      }
+      await this.runtime.sleep(retryAfterMs(response, this.runtime.now()), undefined);
+    }
+    throw new Error("LLM_HTTP_429");
   }
 
   /**
@@ -182,25 +236,30 @@ export class OpenAICompatibleProvider implements LLMProvider {
     body: unknown,
     signal?: AbortSignal
   ): Promise<Response> {
-    let response: Response;
     try {
-      // try 只包住 await 本身：非中止拒绝（DNS/连接等）在此折算，绝不外抛原始错误
-      response = await fetch(`${capability.baseUrl}${path}`, {
-        method: "POST",
-        headers: {
-          accept: "text/event-stream",
-          authorization: `Bearer ${capability.apiKey}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(body),
-        signal,
-      });
+      for (let attempt = 0; attempt < MAX_HTTP_ATTEMPTS; attempt += 1) {
+        const response = await fetch(`${capability.baseUrl}${path}`, {
+          method: "POST",
+          headers: {
+            accept: "text/event-stream",
+            authorization: `Bearer ${capability.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+          signal,
+        });
+        if (response.ok) return response;
+        if (response.status !== 429 || attempt + 1 === MAX_HTTP_ATTEMPTS) {
+          throw new Error(`LLM_HTTP_${response.status}`);
+        }
+        await this.runtime.sleep(retryAfterMs(response, this.runtime.now()), signal);
+      }
     } catch (error) {
       if (isAbortError(error)) throw new Error("LLM_ABORTED");
+      if (error instanceof Error && /^LLM_HTTP_[0-9]{3}$/.test(error.message)) throw error;
       throw new Error("LLM_STREAM_INVALID");
     }
-    if (!response.ok) throw new Error(`LLM_HTTP_${response.status}`);
-    return response;
+    throw new Error("LLM_HTTP_429");
   }
 }
 

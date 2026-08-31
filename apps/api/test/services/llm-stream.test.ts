@@ -181,6 +181,62 @@ describe("OpenAICompatibleProvider.chatStream — 失败路径（稳定码红线
     vi.unstubAllGlobals();
   });
 
+  it("HTTP 429 首次响应后退避并重试，完整产出 token、usage 与 done", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("rate limited: 患者张三", { status: 429, headers: { "Retry-After": "3" } }))
+      .mockResolvedValueOnce(
+        sseResponse([
+          'data: {"choices":[{"delta":{"content":"恢复"}}]}\n\n',
+          'data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}\n\n',
+          "data: [DONE]\n\n",
+        ])
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const provider = new OpenAICompatibleProvider(testConfig, { sleep, now: () => 0 });
+
+    await expect(collect(provider.chatStream(messages))).resolves.toEqual([
+      { type: "token", delta: "恢复" },
+      { type: "done", usage: { prompt: 4, completion: 2 }, model: "test-chat" },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledWith(3_000, undefined);
+  });
+
+  it("流式 429 退避期间 abort 时抛 LLM_ABORTED 且不发送第二次请求", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("rate limited", { status: 429, headers: { "Retry-After": "60" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    const sleep = vi.fn((_ms: number, signal?: AbortSignal) =>
+      new Promise<void>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          const error = new Error("The operation was aborted");
+          error.name = "AbortError";
+          reject(error);
+        }, { once: true });
+      })
+    );
+    const provider = new OpenAICompatibleProvider(testConfig, { sleep, now: () => 0 });
+    const request = collect(provider.chatStream(messages, { signal: controller.signal }));
+    await vi.waitFor(() => expect(sleep).toHaveBeenCalledOnce());
+    controller.abort();
+    await expect(request).rejects.toThrow(/^LLM_ABORTED$/);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("流式第二次仍为 429 时只抛稳定码", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("first", { status: 429, headers: { "Retry-After": "0" } }))
+      .mockResolvedValueOnce(new Response("second: 患者李四", { status: 429 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const provider = new OpenAICompatibleProvider(testConfig, { sleep, now: () => 0 });
+
+    await expect(collect(provider.chatStream(messages))).rejects.toThrow(/^LLM_HTTP_429$/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("fetch 以非中止原因拒绝（DNS/连接失败）同样折算为精确 LLM_STREAM_INVALID", async () => {
     const networkError = new TypeError("getaddrinfo ENOTFOUND gateway.example.invalid 内部环境细节");
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(networkError));
@@ -189,13 +245,13 @@ describe("OpenAICompatibleProvider.chatStream — 失败路径（稳定码红线
     await expect(collect(provider.chatStream(messages))).rejects.toThrow(/^LLM_STREAM_INVALID$/);
   });
 
-  it("非 2xx 抛精确 LLM_HTTP_<status>，响应体绝不进入错误信息", async () => {
+  it("非 429 的非 2xx 抛精确 LLM_HTTP_<status>，响应体绝不进入错误信息", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue(new Response('upstream exploded: 患者张三的病历', { status: 429 }))
+      vi.fn().mockResolvedValue(new Response('upstream exploded: 患者张三的病历', { status: 418 }))
     );
     const provider = new OpenAICompatibleProvider(testConfig);
-    await expect(collect(provider.chatStream(messages))).rejects.toThrow(/^LLM_HTTP_429$/);
+    await expect(collect(provider.chatStream(messages))).rejects.toThrow(/^LLM_HTTP_418$/);
   });
 
   it("畸形 JSON 数据帧抛精确 LLM_STREAM_INVALID，载荷内容不泄露进 message", async () => {
