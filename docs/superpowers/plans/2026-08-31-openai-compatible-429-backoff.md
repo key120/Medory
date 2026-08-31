@@ -12,7 +12,7 @@
 
 - 仅 HTTP 429 重试；401、403、5xx 与其他非 2xx 保持立即失败。
 - 每个逻辑调用最多两个 HTTP 请求。
-- `Retry-After` 支持秒数与 HTTP-date；缺失/无效默认 60,000ms。
+- `Retry-After` 支持秒数与 HTTP-date；缺失/无效默认 60,000ms，任何上游值最多等待 60,000ms，避免 Queue consumer 长时间占用解析租约。
 - 不读取或记录 429 响应体、API key、请求体、模型输出或医疗内容。
 - 流式退避期间可中止；中止后抛 `LLM_ABORTED` 且不发送第二次请求。
 - 不修改 `max_concurrency`、parser/Queue 状态机、成员隔离或客户端 SSE 协议。

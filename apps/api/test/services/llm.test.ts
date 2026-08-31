@@ -83,6 +83,22 @@ describe("OpenAICompatibleProvider", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("Retry-After 超过 60 秒时将等待限制为 60 秒", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "3600" } }))
+        .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "ok" } }] }))
+    );
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const provider = new OpenAICompatibleProvider(testConfig, { sleep, now: () => 0 });
+
+    await provider.chat([]);
+
+    expect(sleep).toHaveBeenCalledWith(60_000, undefined);
+  });
+
   it("Retry-After HTTP-date 按注入时钟换算等待毫秒", async () => {
     const now = Date.parse("2026-08-31T06:00:00.000Z");
     const retryAt = new Date(now + 5_000).toUTCString();

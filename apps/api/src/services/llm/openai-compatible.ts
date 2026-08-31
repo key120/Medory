@@ -14,7 +14,8 @@ export interface OpenAICompatibleRuntime {
 
 const DEFAULT_RETRY_AFTER_MS = 60_000;
 // Provider 层只补一次退避；parser/Queue 仍有各自的重试语义，不能在这里再叠加指数重试次数，
-// 否则一个 429 会被多个层级放大成请求风暴。Retry-After 是上游窗口的唯一可信等待提示。
+// 否则一个 429 会被多个层级放大成请求风暴。Retry-After 是上游窗口的等待提示，
+// 但 Queue consumer 会在等待期间持有解析租约，因此 retryAfterMs 还要限制最大等待时间。
 const MAX_HTTP_ATTEMPTS = 2;
 
 const defaultRuntime: OpenAICompatibleRuntime = {
@@ -46,9 +47,9 @@ function retryAfterMs(response: Response, now: number): number {
   const value = response.headers.get("Retry-After");
   if (!value) return DEFAULT_RETRY_AFTER_MS;
   const seconds = Number(value);
-  if (Number.isFinite(seconds)) return seconds >= 0 ? seconds * 1_000 : DEFAULT_RETRY_AFTER_MS;
+  if (Number.isFinite(seconds)) return Math.min(DEFAULT_RETRY_AFTER_MS, seconds >= 0 ? seconds * 1_000 : DEFAULT_RETRY_AFTER_MS);
   const date = Date.parse(value);
-  if (Number.isFinite(date)) return Math.max(0, date - now);
+  if (Number.isFinite(date)) return Math.min(DEFAULT_RETRY_AFTER_MS, Math.max(0, date - now));
   return DEFAULT_RETRY_AFTER_MS;
 }
 

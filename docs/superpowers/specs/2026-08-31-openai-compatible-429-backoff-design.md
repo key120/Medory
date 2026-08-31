@@ -31,6 +31,7 @@ Medory 的 chat、vision 和外部 embed 都经 `OpenAICompatibleProvider` 调�
 1. 非负秒数：转换为毫秒。
 2. HTTP-date：用目标时间减当前时间，过去时间按 0 毫秒。
 3. 缺失、空值或无效值：默认 60,000 毫秒。
+4. 任何上游值都限制为最多 60,000 毫秒：Queue consumer 在等待期间持有解析租约，不能无限信任超长 `Retry-After`。
 
 不读取、不记录 429 响应体。等待不会携带模型输出、文档正文或原始异常。
 
