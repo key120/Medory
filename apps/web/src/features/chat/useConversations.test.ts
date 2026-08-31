@@ -137,4 +137,24 @@ describe("useCreateConversation", () => {
     expect(qc.getQueryState(["conversations", "member-a"])?.isInvalidated).toBe(true);
     expect(qc.getQueryState(["conversations", "member-b"])?.isInvalidated).toBe(false);
   });
+
+  it("成功后同时失效成员列表（conversation_count 既是计数又是侧栏目录门禁）", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify(created), { status: 201 }));
+    const qc = new QueryClient();
+    // conversation_count: 0 正是「成员的第一个会话」这一真实起点。MemberRow 靠
+    // conversation_count > 0 才渲染会话目录、才把会话列表 query 的 enabled 打开
+    // （CollapsedMemberMenu 复用同一行，窄屏级联菜单受同一门禁）。因此只失效
+    // ["conversations", memberId] 是打在一个 disabled query 上、完全无效——首个
+    // 会话会永久不可见，直到 ["members"] 因别的原因重取。照 useDocuments.ts 的
+    // invalidateDocumentQueries 先例，必须一并失效成员列表。
+    qc.setQueryData(["members"], [{ id: "member-a", conversation_count: 0 }]);
+    qc.setQueryData(["conversations", "member-b"], []);
+
+    const { result } = renderHook(() => useCreateConversation("member-a"), { wrapper: wrapper(qc) });
+    await result.current.mutateAsync();
+
+    expect(qc.getQueryState(["members"])?.isInvalidated).toBe(true);
+    // 补 ["members"] 不等于可以放宽成员维度的 exact：其他成员的会话列表仍不得被波及。
+    expect(qc.getQueryState(["conversations", "member-b"])?.isInvalidated).toBe(false);
+  });
 });

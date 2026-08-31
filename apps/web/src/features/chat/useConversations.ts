@@ -32,8 +32,15 @@ export function useConversation(memberId: string | undefined, conversationId: st
 
 /**
  * 新建会话（不带标题 = 服务端生成默认标题）。路由跳转由调用方负责——
- * hook 只保证列表缓存正确：成功后仅失效当前成员的会话列表（exact: true，
- * 绝不波及其他成员）。路径里的 memberId 只能来自调用方的 URL 参数。
+ * hook 只保证列表缓存正确：失效当前成员的会话列表（exact: true，绝不波及
+ * 其他成员）**以及成员列表**。路径里的 memberId 只能来自调用方的 URL 参数。
+ *
+ * `["members"]` 这一族必须一起失效：`MemberSummary.conversation_count` 不只是
+ * 展示计数，它同时是侧栏会话目录的门禁（`MemberRow` 靠它 > 0 才渲染目录节点、
+ * 才把会话列表 query 的 `enabled` 打开，`CollapsedMemberMenu` 复用同一行）。
+ * 少了它，成员的**第一个**会话建完后那次失效是打在一个 disabled query 上、
+ * 完全无效，会话在侧栏永久不可见。与 `useDocuments.ts` 的
+ * `invalidateDocumentQueries` 为 `document_count` 失效 `["members"]` 同因。
  */
 export function useCreateConversation(memberId: string | undefined) {
   const qc = useQueryClient();
@@ -42,6 +49,7 @@ export function useCreateConversation(memberId: string | undefined) {
     onSuccess: () => {
       if (!memberId) return;
       void qc.invalidateQueries({ queryKey: conversationsQueryKey(memberId), exact: true });
+      void qc.invalidateQueries({ queryKey: ["members"] });
     },
   });
 }
