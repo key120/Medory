@@ -59,15 +59,21 @@ remote = true
 [vars]
 # 运行环境：SSE 的 once=1 单次快照仅在 "test" 生效，生产必须是 production
 ENVIRONMENT = "production"
-# Chat/Vision 使用第三方 OpenAI-compatible 平台；adapter 会在此 base URL 后追加 /chat/completions
-CHAT_GATEWAY_BASE_URL = "https://apihub.agnes-ai.com/v1"
-VISION_GATEWAY_BASE_URL = "https://apihub.agnes-ai.com/v1"
+# Chat/Vision/Embed 统一使用 uiuihao（OpenAI-compatible）；adapter 会在此 base URL 后追加
+# /chat/completions 或 /embeddings。base URL 必须带 /v1。
+# 换离 agnes 的原因：apihub.agnes-ai.com 站前的 Cloudflare Rate Limiting 按来源 IP 返 1015，
+# 拦掉全部 Workers 出口流量（详见 CLAUDE.md 的 429 段落），与我们自身速率无关。
+CHAT_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
+VISION_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 # Embed 使用独立的 OpenAI-compatible embedding 平台；adapter 会在此 base URL 后追加 /embeddings
 EMBED_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 # AI Gateway 路由 id（embed 调用读 env.AI_GATEWAY_ID）
 AI_GATEWAY_ID = "medory"
-CHAT_MODEL = "agnes-2.5-flash"
-VISION_MODEL = "agnes-2.5-flash"
+CHAT_MODEL = "deepseek-v4-flash"
+# vision 必须是多模态模型：deepseek-v4-flash 是纯文本模型，传 image_url 时它回
+# "未提供图片"（甚至上游 400）。gemini-2.5-flash 实测 1.9s 正确读图且支持
+# response_format:json_object（vision() 硬编码该约束）。改这里前先用真图验证候选模型能读图。
+VISION_MODEL = "gemini-2.5-flash"
 EMBED_MODEL = "text-embedding-3-small"
 R2_ACCOUNT_ID = "6d91883f86c7acfaabcb1890b73e3d8d"
 R2_BUCKET_NAME = "medory-files"
