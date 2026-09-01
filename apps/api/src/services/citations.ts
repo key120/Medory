@@ -140,6 +140,12 @@ export function parseCitationMarkers(
   const seen = new Set<string>();
   for (const match of text.matchAll(citeMarkerPattern())) {
     const id = match[1];
+    // 本轮零可引用来源时的空/空白 id：模型噪声，剥离即可，不算引用违规。
+    // 判据是「此时压根没有出处可丢」——fail closed 的立论是"答案保留论断却丢了出处"，
+    // 而零来源轮次的论断本就基于通用医学知识（prompt 已要求声明未参考个人资料）。
+    // 空白 id 也不可能指向任何 chunk（chunk id 形如 `${documentId}:${seq}`）⇒ 无串档风险。
+    // 有来源时的空 id 必须继续拒绝：那种场景下论断本该有出处，放过会留下无出处的论断。
+    if (sources.size === 0 && id.trim().length === 0) continue;
     const source = sources.get(id);
     if (!source) throw new CitationError("CITATION_NOT_ALLOWED");
     assertSourceIntegrity(id, source);

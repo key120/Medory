@@ -556,6 +556,33 @@ describe("buildChatPrompt · 无个人资料声明（规格 5.1）", () => {
     expect(prompt).toContain("【成员画像】");
   });
 
+  it("零可引用来源时 prompt 完全不出现 cite 语法，模型无从照抄出空标记", () => {
+    // 线上实测（验收第 2 轮）：零资料轮次里 prompt 一边教 <cite id="chunkId"/> 语法、
+    // 一边要求「不要输出 <cite> 标记」，模型照抄字面标签产出 <cite id=""/> 或
+    // <cite>（无来源）</cite>。前者曾让整条回答不落库，后者原样落库并在下轮回灌强化。
+    const context = buildChatPrompt({
+      member: makeMember(),
+      retrieval: makeRetrieval({ facts: [], chunks: [], hasPersonalData: false }),
+      history: [],
+      question: "我该注意什么",
+    });
+
+    expect(context.sources.size).toBe(0);
+    expect(context.messages[0].content).not.toMatch(/<cite/i);
+  });
+
+  it("有可引用来源时仍必须公布 cite 语法（放行不得削弱正常引用能力）", () => {
+    const context = buildChatPrompt({
+      member: makeMember(),
+      retrieval: makeRetrieval({ chunks: [makeChunk()] }),
+      history: [],
+      question: "问",
+    });
+
+    expect(context.sources.size).toBeGreaterThan(0);
+    expect(context.messages[0].content).toContain('<cite id="chunkId"/>');
+  });
+
   it("检索到资料时不出现无资料声明", () => {
     const context = buildChatPrompt({
       member: makeMember(),

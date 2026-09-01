@@ -140,6 +140,29 @@ describe("parseCitationMarkers · 白名单与 fail closed", () => {
     expect(() => parseCitationMarkers('回答 <cite id=""/>', sourcesForA)).toThrow("CITATION_NOT_ALLOWED");
   });
 
+  it("无可引用来源时的空 id 是模型噪声：剥离放过，不因此丢掉整条回答", () => {
+    // 线上实测（验收第 2 轮）：零资料成员轮次里模型偶发输出 <cite id=""/>，
+    // 抛错会让已流式送达用户的整条回答不落库、界面从答案突变成错误。
+    // 本轮没有任何来源 ⇒ 空标记不可能"丢掉出处"（压根没有出处），剥离即可。
+    expect(parseCitationMarkers('本次回答未参考个人健康资料 <cite id=""/>。', new Map())).toEqual({
+      content: "本次回答未参考个人健康资料 。",
+      citations: [],
+    });
+  });
+
+  it("无可引用来源时空白 id 与空 id 同等处理（模型填了空格也不该丢回答）", () => {
+    expect(parseCitationMarkers('结论 <cite id="   "/>。', new Map())).toEqual({
+      content: "结论 。",
+      citations: [],
+    });
+  });
+
+  it("无可引用来源时的近似形态空 id 仍整轮拒绝（放行不得扩大到探针之外）", () => {
+    for (const variant of ['<cite id="" />', "<cite id=''/>", '<cite id=""></cite>']) {
+      expect(() => parseCitationMarkers(`结论 ${variant}`, new Map())).toThrow("CITATION_NOT_ALLOWED");
+    }
+  });
+
   it("抛出的错误只含稳定错误码，不含模型原文或成员数据", () => {
     let caught: unknown;
     try {

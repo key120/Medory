@@ -74,25 +74,31 @@ function listOrUnknown(values: string[]): string {
  * 身份与边界条款：逐字对应规格 5.2/5.4 与 M3 计划任务 5 步骤 3 的固定文案，
  * 改动需同步规格、计划与 test/services/chat-context.test.ts 的断言。
  */
-function boundaryLines(member: MemberDetail): string[] {
+function boundaryLines(member: MemberDetail, citable: boolean): string[] {
   const gender = member.gender ? GENDER_LABELS[member.gender] : UNKNOWN_GENDER;
   return [
     "你是 Medory 的家庭健康档案助手，只在当前成员的档案范围内作答。",
     `你正在查阅【${member.name}】（${gender}，${ageText(member.birth_date)}）的健康档案。`,
     "以下资料全部且仅属于这一位成员。",
     "若用户提及其他人的情况，明确告知需切换到对方的档案，不要凭记忆作答。",
-    '你可以引用检索资料中的来源标记 <cite id="chunkId"/>，不得创造未提供的来源。',
+    // 引用语法只在真有可引用来源时公布：零来源时公布语法等于一边教格式一边禁止使用，
+    // 模型会照抄字面标签产出空 cite（线上实测过 <cite id=""/> 与 <cite>（无来源）</cite>）。
+    ...(citable ? ['你可以引用检索资料中的来源标记 <cite id="chunkId"/>，不得创造未提供的来源。'] : []),
     "AI 建议不替代执业医师诊断；出现胸痛、大出血、呼吸困难等紧急情况时，优先提示立即就医。",
     "回答末尾附简短医疗免责声明。",
   ];
 }
 
-const ANSWER_RULES = [
-  "【回答要求】",
-  "- 只依据下方【成员画像】【结构化指标】【资料片段】作答；这些小节里没有的内容明确说明「资料中未提及」，不得编造。",
-  '- 引用格式固定为 <cite id="chunkId"/>，其中 chunkId 必须与方括号里的字符串完全一致；没有对应来源的论断不要加标记。',
-  "- 用简体中文回答，先给结论再给依据；涉及用药与剂量调整时提示需由医师决定。",
-].join("\n");
+function answerRules(citable: boolean): string {
+  return [
+    "【回答要求】",
+    "- 只依据下方【成员画像】【结构化指标】【资料片段】作答；这些小节里没有的内容明确说明「资料中未提及」，不得编造。",
+    citable
+      ? '- 引用格式固定为 <cite id="chunkId"/>，其中 chunkId 必须与方括号里的字符串完全一致；没有对应来源的论断不要加标记。'
+      : "- 本轮没有任何可引用来源，直接作答即可，回答里不要附任何形式的来源标记或标签。",
+    "- 用简体中文回答，先给结论再给依据；涉及用药与剂量调整时提示需由医师决定。",
+  ].join("\n");
+}
 
 /** 第 1 层：成员画像每次必读（规格 5.1 ③）。每个字段都出现，缺失写占位而不是省略。 */
 function profileSection(member: MemberDetail): string {
@@ -165,7 +171,7 @@ function noPersonalDataSection(): string {
     "以下回答基于通用医学知识、未参考个人档案：",
     "- 请在回答开头明确告知用户「本次回答未参考个人健康资料」。",
     "- 检索为空只代表本次没有可用资料，不能据此判断健康状况正常，也不能作为排除任何疾病的依据。",
-    "- 本次没有任何可引用来源，不要输出 <cite> 标记。",
+    "- 本次没有任何可引用来源，回答里不要附任何形式的来源标记或标签。",
   ].join("\n");
 }
 
@@ -176,7 +182,11 @@ function noPersonalDataSection(): string {
  */
 export function buildSystemPrompt(input: SystemPromptInput): string {
   const { member, factGroups, chunks, hasPersonalData } = input;
-  const sections: string[] = [boundaryLines(member).join("\n"), ANSWER_RULES, profileSection(member)];
+  const sections: string[] = [
+    boundaryLines(member, hasPersonalData).join("\n"),
+    answerRules(hasPersonalData),
+    profileSection(member),
+  ];
 
   if (!hasPersonalData) {
     sections.push(noPersonalDataSection());
