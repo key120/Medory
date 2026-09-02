@@ -97,7 +97,7 @@ function SortButton({
       aria-pressed={active}
       className={cn(
         "rounded-pill px-3 py-1 text-sm transition-colors active:scale-95",
-        active ? "bg-card text-ink shadow-card" : "text-ink-soft hover:text-ink"
+        active ? "bg-card text-ink shadow-soft" : "text-ink-soft hover:text-ink"
       )}
     >
       {text}

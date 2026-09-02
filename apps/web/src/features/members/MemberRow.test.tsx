@@ -169,7 +169,7 @@ describe("MemberRow 健康资料二级目录", () => {
   });
 });
 
-describe("MemberRow 咨询会话二级目录", () => {
+describe("MemberRow 会话二级项", () => {
   const withConv: MemberSummary = { ...members[0], conversation_count: 2 };
   const withBoth: MemberSummary = { ...members[0], document_count: 3, conversation_count: 2 };
 
@@ -214,26 +214,27 @@ describe("MemberRow 咨询会话二级目录", () => {
     );
   }
 
-  it("conversation_count 为 0 时不显示咨询会话节点", () => {
+  it("conversation_count 为 0 时不渲染任何会话项", () => {
     renderOne(members[0]);
 
     expect(screen.queryByText("咨询会话")).toBeNull();
+    expect(screen.queryByRole("link", { name: "血糖咨询" })).toBeNull();
   });
 
-  it("conversation_count > 0 时可展开出咨询会话目录、计数与子项链接", async () => {
+  it("conversation_count > 0 时可展开出会话子项链接，且不再有「咨询会话」这层目录", async () => {
     const user = userEvent.setup();
     renderOne(withConv);
 
     await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
 
-    expect(screen.getByText("咨询会话")).toBeTruthy();
+    // 分组标题已移除：会话直接作为二级项列出
+    expect(screen.queryByText("咨询会话")).toBeNull();
     const links = await waitFor(() => [
       screen.getByRole("link", { name: "血糖咨询" }),
       screen.getByRole("link", { name: "血压随访" }),
     ]);
     expect(links[0].getAttribute("href")).toBe("/members/member-a/conversations/conv-a");
     expect(links[1].getAttribute("href")).toBe("/members/member-a/conversations/conv-b");
-    expect(screen.getByText("2")).toBeTruthy();
     expect(vi.mocked(fetch)).toHaveBeenCalledWith(
       "/api/members/member-a/conversations",
       expect.objectContaining({ credentials: "include" })
@@ -243,7 +244,6 @@ describe("MemberRow 咨询会话二级目录", () => {
   it("在会话深路由上默认展开并发出会话列表请求", async () => {
     renderOne(withConv, "/members/member-a/conversations/conv-a");
 
-    expect(screen.getByText("咨询会话")).toBeTruthy();
     await waitFor(() =>
       expect(screen.getByRole("link", { name: "血糖咨询" }).getAttribute("href")).toBe(
         "/members/member-a/conversations/conv-a"
@@ -274,14 +274,21 @@ describe("MemberRow 咨询会话二级目录", () => {
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
   });
 
-  it("同时有资料与会话时两个二级目录并列展示", async () => {
+  it("会话与健康资料同级左对齐（同一档缩进，不再嵌套一层）", async () => {
     const user = userEvent.setup();
     renderOne(withBoth);
 
     await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
 
-    expect(screen.getByRole("link", { name: /健康资料/ })).toBeTruthy();
-    expect(screen.getByText("咨询会话")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "血糖咨询" })).toBeTruthy();
+    const docs = screen.getByRole("link", { name: /健康资料/ });
+    const conv = await screen.findByRole("link", { name: "血糖咨询" });
+    // 缩进类必须逐字相同：会话过去是 ml-11（比资料深一档），现在应与资料同为 ml-7
+    const indentOf = (el: HTMLElement) =>
+      el.className.split(" ").filter((c) => c.startsWith("ml-"));
+    expect(indentOf(docs)).toEqual(["ml-7"]);
+    expect(indentOf(conv)).toEqual(indentOf(docs));
+    // 两者都带图标位，文字左边缘才真正对齐
+    expect(docs.querySelectorAll("svg")).toHaveLength(1);
+    expect(conv.querySelectorAll("svg")).toHaveLength(1);
   });
 });

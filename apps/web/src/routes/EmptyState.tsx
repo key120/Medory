@@ -14,7 +14,7 @@ export function EmptyState({ onCreate }: { onCreate: () => void }) {
         <p className="mt-2 text-ink-soft">家庭健康档案与 AI 医疗咨询</p>
         <div className="mt-10 grid gap-4 text-left sm:grid-cols-3">
           {FEATURES.map((f) => (
-            <div key={f.title} className="rounded-card bg-card p-4 shadow-card">
+            <div key={f.title} className="rounded-card bg-card p-4 shadow-soft">
               <f.icon className="h-6 w-6 text-accent" />
               <h3 className="mt-3 font-semibold text-ink">{f.title}</h3>
               <p className="mt-1 text-sm text-ink-soft">{f.desc}</p>

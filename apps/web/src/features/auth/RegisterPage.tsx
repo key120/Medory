@@ -39,7 +39,7 @@ export function RegisterPage() {
 
   return (
     <div className="grid min-h-screen place-items-center bg-canvas px-4">
-      <div className="w-full max-w-sm rounded-card bg-card p-8 shadow-card">
+      <div className="w-full max-w-sm rounded-card bg-card p-8 shadow-soft">
         <h1 className="mb-1 text-2xl font-bold text-brand">创建账号</h1>
         <p className="mb-6 text-sm text-ink-soft">开始管理家庭健康档案</p>
         <form onSubmit={onSubmit} className="space-y-4">

@@ -34,7 +34,7 @@ export function MemberIdentityBar({ member }: { member: MemberDetail }) {
     .join(" · ");
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-card bg-card px-4 py-3 shadow-card">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-card bg-card px-4 py-3 shadow-soft">
       <div className="flex min-w-0 items-baseline gap-2">
         <span className="truncate text-base font-semibold text-ink">{member.name}</span>
         {meta && <span className="shrink-0 text-xs text-ink-soft">{meta}</span>}

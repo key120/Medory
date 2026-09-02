@@ -69,7 +69,10 @@ export function MemberRow({
             // 成员名是侧栏的主导航项，用主文本色（与「编辑/删除」菜单项同一档）；
             // 二级项与计数徽标才降到 ink-soft / black-40，层级靠这三档拉开。
             "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-ink transition-colors hover:bg-black/5",
-            highlightSelf && "bg-black/5"
+            // 选中态与 hover 同色，所以选中项自己的 hover 要再深一档，
+            // 否则鼠标停在当前项上没有任何反馈。cn/tailwind-merge 负责让
+            // 这里的 hover 覆盖上一行的 hover。
+            highlightSelf && "bg-black/5 hover:bg-black/[0.08]"
           )}
         >
           <User className="h-4 w-4 shrink-0" />
@@ -104,7 +107,7 @@ export function MemberRow({
           className={({ isActive }) =>
             cn(
               "ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
-              isActive && "bg-black/5 text-ink"
+              isActive && "bg-black/5 text-ink hover:bg-black/[0.08]"
             )
           }
         >
@@ -114,35 +117,27 @@ export function MemberRow({
         </NavLink>
       )}
 
-      {showChildren && hasConversations && (
-        <div>
-          {/* 会话没有独立索引页（成员/会话路由直达详情），所以这里只是分组标题，
-              不做成链到不存在页面的链接；计数读成员列表回传的 conversation_count，
-              不依赖子项列表是否已加载。 */}
-          <div className="ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-ink-soft">
+      {/* 会话没有分组标题也没有索引页：每个会话直接作为二级项列在「健康资料」
+          旁边（同 ml-7、同图标位），少一层纯装饰的目录。conversation_count 因此
+          不再单独展示——会话本身已经逐条列出来了。 */}
+      {showChildren &&
+        hasConversations &&
+        conversations.map((conv) => (
+          <NavLink
+            key={conv.id}
+            to={`/members/${member.id}/conversations/${conv.id}`}
+            onClick={onNavigate}
+            className={({ isActive }) =>
+              cn(
+                "ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
+                isActive && "bg-black/5 text-ink hover:bg-black/[0.08]"
+              )
+            }
+          >
             <MessageSquare className="h-4 w-4 shrink-0" aria-hidden />
-            <span className="truncate">咨询会话</span>
-            <span className="ml-auto tabular-nums text-xs text-black/40">
-              {member.conversation_count}
-            </span>
-          </div>
-          {conversations.map((conv) => (
-            <NavLink
-              key={conv.id}
-              to={`/members/${member.id}/conversations/${conv.id}`}
-              onClick={onNavigate}
-              className={({ isActive }) =>
-                cn(
-                  "ml-11 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
-                  isActive && "bg-black/5 text-ink"
-                )
-              }
-            >
-              <span className="truncate">{conv.title}</span>
-            </NavLink>
-          ))}
-        </div>
-      )}
+            <span className="truncate">{conv.title}</span>
+          </NavLink>
+        ))}
     </div>
   );
 }

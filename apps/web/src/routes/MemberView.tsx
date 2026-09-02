@@ -131,7 +131,7 @@ export function MemberView() {
 
 function InfoCard({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-card bg-card p-4 shadow-card">
+    <div className="rounded-card bg-card p-4 shadow-soft">
       <div className="text-xs text-ink-soft">{label}</div>
       <div className="mt-1 truncate text-ink" title={value}>
         {value}

@@ -31,7 +31,7 @@ export function DocumentCard({ document, memberId, onOpen }: DocumentCardProps) 
   const isImage = document.mime_type.startsWith("image/");
 
   return (
-    <article className="group overflow-hidden rounded-card bg-card shadow-card transition-shadow hover:shadow-lift">
+    <article className="group overflow-hidden rounded-card bg-card shadow-soft transition-shadow hover:shadow-lift">
       <button type="button" className="block w-full text-left" onClick={() => onOpen(document)}>
         <div data-testid="doc-thumb" className="aspect-[4/3] overflow-hidden bg-black/5">
           {isImage ? (

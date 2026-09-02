@@ -19,10 +19,10 @@ const TooltipContent = React.forwardRef<
     <TooltipPrimitive.Content
       ref={ref}
       sideOffset={sideOffset}
-      // 与 popover / dropdown 同一套浮层配方（bg-card + border-black/10 + shadow-card），
+      // 与 popover / dropdown 同一套浮层配方（bg-card + border-black/10 + shadow-soft），
       // 只把内边距收成气泡尺寸。z 比它们再高一层：气泡可能与自身触发的弹层并存。
       className={cn(
-        "z-[70] rounded-card border border-black/10 bg-card px-2 py-1 text-xs text-ink shadow-card",
+        "z-[70] rounded-card border border-black/10 bg-card px-2 py-1 text-xs text-ink shadow-soft",
         className
       )}
       {...props}

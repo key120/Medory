@@ -30,8 +30,18 @@ export default {
         tightish: "-0.01em", // DESIGN.md 通用字距
       },
       boxShadow: {
-        card: "0 0 0.5px rgba(0,0,0,0.14), 0 1px 1px rgba(0,0,0,0.24)",
-        lift: "0 8px 12px rgba(0,0,0,0.14)",
+        // 名字不能叫 `card`：colors 里已有 `card: #ffffff`，Tailwind 会为它生成
+        // 同名的「阴影颜色」工具类 .shadow-card{--tw-shadow-color:#ffffff}，在
+        // CSS 里排在尺寸类之后 ⇒ 把阴影整体染成白色、等于没有阴影。改名 soft
+        // 才让下面这两层真正渲染出来（历史上 shadow-card 一直是隐形的）。
+        //
+        // 两档抬升，各自两层低 alpha（DESIGN.md 的阴影哲学：叠加低透明度，
+        // 绝不用单层重阴影）。第一层是接触阴影，定义卡片边缘；第二层是环境
+        // 阴影，给出浮起感。canvas 改成近白 #FBFBF9 后白卡片没有底色差可依靠，
+        // 边界完全由这两层撑起。
+        soft: "0 1px 2px rgba(0,0,0,0.06), 0 4px 12px rgba(0,0,0,0.08)",
+        // hover / 抽屉等主动抬升态，必须明显强于 soft 才有跃变感。
+        lift: "0 2px 6px rgba(0,0,0,0.08), 0 12px 24px rgba(0,0,0,0.12)",
       },
       fontFamily: {
         // SoDoSans 专有，公开实现用 Inter 替代（DESIGN.md Known Gaps）

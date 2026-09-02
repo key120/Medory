@@ -23,7 +23,7 @@ export function UploadQueueList({ items, onRetry }: UploadQueueListProps) {
   const failed = items.filter((item) => item.phase === "error").length;
 
   return (
-    <section className="mt-4 rounded-card bg-card p-4 shadow-card">
+    <section className="mt-4 rounded-card bg-card p-4 shadow-soft">
       {/* 只有摘要是 live region：让每行都播报会把读屏淹没 */}
       <p
         data-testid="upload-queue-summary"

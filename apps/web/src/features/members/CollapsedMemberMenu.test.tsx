@@ -253,12 +253,13 @@ describe("CollapsedMemberMenu 咨询会话子路径", () => {
     expect(screen.queryByText("健康档案")).toBeNull();
   });
 
-  it("会话数为 0 的成员在收起菜单里不显示咨询会话", async () => {
+  it("会话数为 0 的成员在收起菜单里不出现任何会话项", async () => {
     const user = userEvent.setup();
     renderMenu();
 
     await user.click(screen.getByRole("button", { name: "打开档案菜单" }));
 
     expect(screen.queryByText("咨询会话")).toBeNull();
+    expect(screen.queryByRole("link", { name: "血糖咨询" })).toBeNull();
   });
 });

@@ -23,7 +23,7 @@ export function MessageBubble({ role, content, citations = [], onCitationOpen }:
     <div className={cn("flex w-full", isUser ? "justify-end" : "justify-start")}>
       <div
         className={cn(
-          "max-w-[85%] rounded-card px-4 py-3 text-sm leading-relaxed shadow-card sm:max-w-[75%]",
+          "max-w-[85%] rounded-card px-4 py-3 text-sm leading-relaxed shadow-soft sm:max-w-[75%]",
           isUser ? "bg-accent text-white" : "bg-card text-ink"
         )}
       >
