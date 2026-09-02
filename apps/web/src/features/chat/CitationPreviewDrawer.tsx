@@ -122,7 +122,7 @@ function DrawerBody({ memberId, citation }: { memberId: string | undefined; cita
         {contentWindow ? (
           <p
             data-testid="citation-quote-window"
-            className="mt-1 whitespace-pre-wrap break-words rounded-card bg-canvas p-3 text-sm leading-relaxed text-ink-soft"
+            className="mt-1 whitespace-pre-wrap break-words rounded-card bg-black/5 p-3 text-sm leading-relaxed text-ink-soft"
           >
             {contentWindow.startEllipsis && <span aria-hidden>…</span>}
             {contentWindow.before}
@@ -135,7 +135,7 @@ function DrawerBody({ memberId, citation }: { memberId: string | undefined; cita
           </p>
         ) : (
           <div data-testid="citation-quote-fallback">
-            <p className="mt-1 whitespace-pre-wrap break-words rounded-card bg-canvas p-3 text-sm leading-relaxed text-ink-soft">
+            <p className="mt-1 whitespace-pre-wrap break-words rounded-card bg-black/5 p-3 text-sm leading-relaxed text-ink-soft">
               {citation.quote}
             </p>
             <p className="mt-1 text-xs text-ink-soft">无法定位原文片段</p>

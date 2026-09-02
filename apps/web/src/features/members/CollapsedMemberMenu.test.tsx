@@ -66,10 +66,12 @@ function renderMenu({
   values = members,
   onEdit = vi.fn(),
   onDelete = vi.fn(),
+  route = "/members/member-a",
 }: {
   values?: MemberSummary[];
   onEdit?: ReturnType<typeof vi.fn>;
   onDelete?: ReturnType<typeof vi.fn>;
+  route?: string;
 } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -77,7 +79,7 @@ function renderMenu({
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={0}>
         <MemoryRouter
-          initialEntries={["/members/member-a"]}
+          initialEntries={[route]}
           future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
         >
           <CollapsedMemberMenu
@@ -107,8 +109,28 @@ describe("CollapsedMemberMenu", () => {
     expect(screen.getByText("健康档案")).toBeDefined();
     expect(screen.getByRole("link", { name: "妈妈" })).toBeDefined();
     expect(screen.getByRole("link", { name: "爸爸" })).toBeDefined();
-    expect(screen.getByRole("link", { name: "妈妈" }).className.split(" ")).toContain(
-      "bg-green-light"
+    // 选中态与 hover 同色（bg-black/5）；hover 的类名带 `hover:` 前缀，
+    // 所以「选中」和「仅可 hover」在 class 列表里仍然可区分。
+    const activeRow = screen.getByRole("link", { name: "妈妈" }).className.split(" ");
+    expect(activeRow).toContain("bg-black/5");
+    expect(screen.getByRole("link", { name: "爸爸" }).className.split(" ")).not.toContain(
+      "bg-black/5"
+    );
+  });
+
+  it("站在资料子路由上时只高亮子项，父成员行恢复普通样式", async () => {
+    const user = userEvent.setup();
+    // 妈妈有 1 份资料 ⇒ 会渲染出「健康资料」子项；路由停在该子项上
+    const withDocs: MemberSummary[] = [{ ...members[0], document_count: 1 }, members[1]];
+    renderMenu({ values: withDocs, route: "/members/member-a/documents" });
+
+    await user.click(screen.getByRole("button", { name: "打开档案菜单" }));
+
+    const child = screen.getByRole("link", { name: /健康资料/ });
+    expect(child.className.split(" ")).toContain("bg-black/5");
+    // 父行此时不该同时是选中态，否则看不出选的是哪一层
+    expect(screen.getByRole("link", { name: "妈妈" }).className.split(" ")).not.toContain(
+      "bg-black/5"
     );
   });
 

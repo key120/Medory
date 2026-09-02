@@ -20,7 +20,7 @@ export function CitationCard({ citation, onOpen, className }: CitationCardProps)
       data-testid="citation-card"
       onClick={() => onOpen(citation)}
       className={cn(
-        "flex w-full items-start gap-2 rounded-card border border-black/10 bg-canvas px-3 py-2 text-left transition-colors hover:bg-green-light/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+        "flex w-full items-start gap-2 rounded-card border border-black/10 bg-black/5 px-3 py-2 text-left transition-colors hover:bg-green-light/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
         className
       )}
     >

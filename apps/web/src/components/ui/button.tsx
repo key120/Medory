@@ -21,7 +21,7 @@ const buttonVariants = cva(
         // 次级 — 浅薄荷底
         secondary: "bg-green-light text-house hover:bg-green-light/80",
         // 幽灵 — 暖底 hover
-        ghost: "text-ink hover:bg-canvas",
+        ghost: "text-ink hover:bg-black/5",
         // 文本链接
         link: "text-accent underline-offset-4 hover:underline",
       },

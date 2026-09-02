@@ -74,7 +74,7 @@ function SearchItem({ icon, primary, secondary, onSelect }: SearchItemProps) {
       <button
         type="button"
         onClick={onSelect}
-        className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-ink transition-colors hover:bg-canvas"
+        className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-ink transition-colors hover:bg-black/5"
       >
         {icon}
         <span className="min-w-0 flex-1 truncate">{primary}</span>
@@ -109,7 +109,7 @@ function SearchPanel({ onNavigate }: { onNavigate: () => void }) {
           placeholder="搜索档案、会话、资料…"
           aria-label="搜索档案、会话、资料"
           autoFocus
-          className="w-full rounded-lg bg-canvas px-3 py-2 text-sm text-ink outline-none placeholder:text-ink-soft focus:ring-2 focus:ring-accent/40"
+          className="w-full rounded-lg bg-black/5 px-3 py-2 text-sm text-ink outline-none placeholder:text-ink-soft focus:ring-2 focus:ring-accent/40"
         />
       </div>
       {/* 单一滚动容器：结果区自滚，输入行固定；面板本身不出第二条滚动条 */}
