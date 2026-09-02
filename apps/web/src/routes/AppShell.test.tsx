@@ -319,10 +319,65 @@ describe("AppShell 搜索入口", () => {
     setMembers([memberA, memberB]);
   });
 
-  it("展开态在新建档案下方提供搜索框样入口", () => {
+  it("展开态在 header 里提供搜索图标入口", () => {
     renderShell("/members/member-a");
 
-    expect(screen.getByRole("button", { name: "搜索档案 / 会话 / 资料" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "搜索" })).toBeTruthy();
+  });
+
+  it("展开态不再有搜索框样入口，且 header 内搜索图标排在收起按钮之前", () => {
+    renderShell("/members/member-a");
+
+    // 旧的搜索框样按钮（整行、带「搜索档案 / 会话 / 资料」文案）必须彻底消失
+    expect(screen.queryByRole("button", { name: "搜索档案 / 会话 / 资料" })).toBeNull();
+
+    const search = screen.getByRole("button", { name: "搜索" });
+    const collapse = screen.getByRole("button", { name: "收起侧栏" });
+    // 两者同属 header 右侧那个 flex 容器，按 DOM 顺序断言完整序列（非空、定长）
+    expect(search.parentElement).toBe(collapse.parentElement);
+    const labels = Array.from(search.parentElement!.querySelectorAll("button")).map((button) =>
+      button.getAttribute("aria-label")
+    );
+    expect(labels).toEqual(["搜索", "收起侧栏"]);
+    // 冗余但方向明确：收起按钮在搜索按钮之后
+    expect(
+      search.compareDocumentPosition(collapse) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it("折叠态 hover 搜索图标后出现名称气泡", async () => {
+    const user = userEvent.setup();
+    renderShell("/members/member-a");
+
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+    // 未 hover 时不该有任何气泡
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    await user.hover(screen.getByRole("button", { name: "搜索" }));
+
+    const tip = await screen.findByRole("tooltip", {}, { timeout: 3000 });
+    expect(tip.textContent).toBe("搜索");
+    // 气泡只是视觉增强，不得顶掉按钮自己的无障碍名
+    expect(screen.getByRole("button", { name: "搜索" })).toBeTruthy();
+  });
+
+  it("底部账户菜单默认收起退出登录，展开后点击触发登出", async () => {
+    const user = userEvent.setup();
+    const mutate = vi.fn();
+    vi.mocked(useLogout).mockReturnValue({ mutate } as never);
+    renderShell("/members/member-a");
+
+    const trigger = screen.getByRole("button", { name: "账户菜单" });
+    // 头像首字母 + 完整 email 都在触发器里
+    expect(trigger.textContent).toBe("Oowner@example.com");
+    // 防回退：退出登录收进菜单后，默认不能直接出现在侧栏上
+    expect(screen.queryByText("退出登录")).toBeNull();
+
+    await user.click(trigger);
+    const item = await screen.findByRole("menuitem", { name: "退出登录" });
+    await user.click(item);
+
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 
   it("搜索结果点击会话子项后导航到成员作用域深路由并关闭弹层", async () => {
@@ -348,7 +403,7 @@ describe("AppShell 搜索入口", () => {
     const user = userEvent.setup({ delay: null });
     renderShell("/");
 
-    await user.click(screen.getByRole("button", { name: "搜索档案 / 会话 / 资料" }));
+    await user.click(screen.getByRole("button", { name: "搜索" }));
     const input = await screen.findByLabelText("搜索档案、会话、资料");
     await user.type(input, "血糖");
     await waitFor(() => expect(screen.getByRole("button", { name: /血糖咨询/ })).toBeTruthy());

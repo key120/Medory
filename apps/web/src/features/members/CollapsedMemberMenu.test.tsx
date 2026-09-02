@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationSummary, MemberSummary } from "@medory/shared";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { CollapsedMemberMenu } from "./CollapsedMemberMenu";
 
 const members: MemberSummary[] = [
@@ -72,19 +73,22 @@ function renderMenu({
 } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
+    // trigger 现在带 Radix Tooltip（生产里 Provider 由 AppShell 挂），缺 Provider 会抛错
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter
-        initialEntries={["/members/member-a"]}
-        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-      >
-        <CollapsedMemberMenu
-          members={values}
-          activeMemberId="member-a"
-          onEdit={onEdit}
-          onDelete={onDelete}
-        />
-        <LocationProbe />
-      </MemoryRouter>
+      <TooltipProvider delayDuration={0}>
+        <MemoryRouter
+          initialEntries={["/members/member-a"]}
+          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+        >
+          <CollapsedMemberMenu
+            members={values}
+            activeMemberId="member-a"
+            onEdit={onEdit}
+            onDelete={onDelete}
+          />
+          <LocationProbe />
+        </MemoryRouter>
+      </TooltipProvider>
     </QueryClientProvider>
   );
 
@@ -104,8 +108,21 @@ describe("CollapsedMemberMenu", () => {
     expect(screen.getByRole("link", { name: "妈妈" })).toBeDefined();
     expect(screen.getByRole("link", { name: "爸爸" })).toBeDefined();
     expect(screen.getByRole("link", { name: "妈妈" }).className.split(" ")).toContain(
-      "bg-white/15"
+      "bg-green-light"
     );
+  });
+
+  it("trigger 用 Users 图标（而不是 FolderHeart）", () => {
+    renderMenu();
+
+    const trigger = screen.getByRole("button", { name: "打开档案菜单" });
+    // lucide-react 给每个图标 svg 打 `lucide lucide-<kebab 名>`：Users → lucide-users，
+    // FolderHeart → lucide-folder-heart。断言 svg 存在再比对类名，避免空集合真空通过。
+    const icons = trigger.querySelectorAll("svg");
+    expect(icons).toHaveLength(1);
+    const iconClass = icons[0].getAttribute("class") ?? "";
+    expect(iconClass.split(" ")).toContain("lucide-users");
+    expect(iconClass).not.toContain("lucide-folder-heart");
   });
 
   it("navigates to another member and closes the popover", async () => {

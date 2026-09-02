@@ -36,7 +36,7 @@ export function MemberActionsMenu({
           type="button"
           aria-label={`管理 ${member.name}`}
           className={cn(
-            "rounded-md p-1 text-white/70 outline-none transition-colors hover:bg-white/10 hover:text-white focus-visible:bg-white/10 focus-visible:text-white",
+            "rounded-md p-1 text-ink-soft outline-none transition-colors hover:bg-black/5 hover:text-ink focus-visible:bg-black/5 focus-visible:text-ink",
             className
           )}
           onPointerDown={stopNavigation}

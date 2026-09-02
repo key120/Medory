@@ -3,6 +3,18 @@ import { Outlet, useMatch, useNavigate, useParams } from "react-router-dom";
 import { PanelLeftClose, PanelLeft, Plus, LogOut } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
 import { cn } from "@/lib/utils";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useMe, useLogout } from "@/features/auth/useAuth";
 import { useMembers } from "@/features/members/useMembers";
 import { MemberTree } from "@/features/members/MemberTree";
@@ -16,6 +28,10 @@ import { EmptyState } from "./EmptyState";
 // 内容区不再有顶部工具带：上传入口由各视图自己就近提供（成员页「最近资料」行、
 // 资料页标题行、空列表时的 Dropzone），全部复用 UploadProvider 里那唯一一个对话框。
 // M3 的「新建会话」按同样方式就近放置，不为它保留一条空工具带。
+
+// 侧栏图标按钮：浅底上用 ink-soft 常态 + black/5 hover，不动浏览器默认焦点环。
+const SIDEBAR_ICON_BUTTON =
+  "flex h-10 w-10 items-center justify-center rounded-lg text-ink-soft transition-colors hover:bg-black/5 hover:text-ink";
 
 export function AppShell() {
   const { data: me } = useMe();
@@ -55,141 +71,187 @@ export function AppShell() {
   const [editingMember, setEditingMember] = useState<MemberSummary | null>(null);
   const [deletingMember, setDeletingMember] = useState<MemberSummary | null>(null);
 
+  // 头像首字母：email 首字符大写。me 尚未加载或 email 为空串时回退 "?"，
+  // 保证圆点里始终有字符（空圆点看起来像加载失败）。
+  const avatarInitial = (me?.user.email ?? "").charAt(0).toUpperCase() || "?";
+
   function handleDeleted(deletedMemberId: string) {
     if (deletedMemberId === memberId) navigate("/");
     setDeletingMember(null);
   }
 
   return (
-    // h-dvh + overflow-hidden：整页不再由 body 滚动，左右两栏各自持有滚动条，
-    // 右侧内容滚动时左侧目录保持不动。dvh 而非 vh，避免移动端浏览器工具栏
-    // 收起/展开时底部（退出登录一行）被顶出可视区且无法滚到。
-    <div className="flex h-dvh overflow-hidden bg-canvas">
-      {/* 左栏：House Green 深色带，可收起 */}
-      <aside
-        className={cn(
-          "flex shrink-0 flex-col bg-house text-white transition-all duration-200",
-          collapsed ? "w-14" : "w-64",
-        )}
-      >
-        <div
+    // TooltipProvider 只包一次：折叠态的四个图标按钮共用它的延迟/跳延迟状态。
+    // 300ms 是「移到图标上停一下才出气泡」的手感，快速扫过侧栏时不会连闪四个。
+    <TooltipProvider delayDuration={300}>
+      {/* h-dvh + overflow-hidden：整页不再由 body 滚动，左右两栏各自持有滚动条，
+          右侧内容滚动时左侧目录保持不动。dvh 而非 vh，避免移动端浏览器工具栏
+          收起/展开时底部（账户菜单一行）被顶出可视区且无法滚到。 */}
+      <div className="flex h-dvh overflow-hidden bg-canvas">
+        {/* 左栏：与内容区同底的浅色带，靠右侧浅灰分割线区分，可收起 */}
+        <aside
           className={cn(
-            "flex px-3 py-4",
-            collapsed ? "flex-col items-center gap-2" : "items-center justify-between",
+            "flex shrink-0 flex-col border-r border-black/10 bg-canvas transition-all duration-200",
+            collapsed ? "w-14" : "w-64",
           )}
         >
-          {!collapsed && <span className="text-lg font-bold">Medory</span>}
-          <button
-            type="button"
-            onClick={() => setCollapsed((value) => !value)}
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-white/75 transition-colors hover:bg-white/10 hover:text-white"
-            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+          <div
+            className={cn(
+              "flex px-3 py-4",
+              collapsed ? "flex-col items-center gap-2" : "items-center justify-between",
+            )}
           >
             {collapsed ? (
-              <PanelLeft className="h-5 w-5" />
-            ) : (
-              <PanelLeftClose className="h-5 w-5" />
-            )}
-          </button>
-          {collapsed && (
-            <>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                className="flex h-10 w-10 items-center justify-center rounded-lg text-white/75 transition-colors hover:bg-white/10 hover:text-white"
-                aria-label="新建档案"
-              >
-                <Plus className="h-5 w-5" />
-              </button>
-              {/* 搜索入口在侧栏（内容区不回添工具带）；收起态与展开态共用同一弹层内容 */}
-              <SearchPopover variant="icon" />
-              <CollapsedMemberMenu
-                members={members}
-                activeMemberId={memberId}
-                onEdit={setEditingMember}
-                onDelete={setDeletingMember}
-              />
-            </>
-          )}
-        </div>
-
-        {!collapsed && (
-          <>
-            <div className="space-y-2 px-3 pb-2">
-              <button
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                className="flex w-full items-center gap-2 rounded-lg bg-white/10 px-3 py-2 text-sm hover:bg-white/15"
-              >
-                <Plus className="h-4 w-4" /> 新建档案
-              </button>
-              {/* 搜索框样按钮：与新档案按钮同款底色，弹层向下展开 */}
-              <SearchPopover variant="field" />
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-2">
-              {isLoading ? (
-                <p className="px-3 py-2 text-sm text-white/50">加载中…</p>
-              ) : (
-                <MemberTree
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => setCollapsed(false)}
+                      className={SIDEBAR_ICON_BUTTON}
+                      aria-label="展开侧栏"
+                    >
+                      <PanelLeft className="h-5 w-5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="right">展开侧栏</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => setCreateOpen(true)}
+                      className={SIDEBAR_ICON_BUTTON}
+                      aria-label="新建档案"
+                    >
+                      <Plus className="h-5 w-5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="right">新建档案</TooltipContent>
+                </Tooltip>
+                {/* 搜索入口在侧栏（内容区不回添工具带）；收起态与展开态共用同一弹层内容 */}
+                <SearchPopover side="right" />
+                <CollapsedMemberMenu
                   members={members}
                   activeMemberId={memberId}
                   onEdit={setEditingMember}
                   onDelete={setDeletingMember}
                 />
-              )}
+              </>
+            ) : (
+              <>
+                <span className="text-lg font-bold text-ink">Medory</span>
+                {/* 搜索排在收起之前：收起按钮固定贴边，搜索图标才是常用入口 */}
+                <div className="flex items-center gap-1">
+                  <SearchPopover side="bottom" />
+                  <button
+                    type="button"
+                    onClick={() => setCollapsed(true)}
+                    className={SIDEBAR_ICON_BUTTON}
+                    aria-label="收起侧栏"
+                  >
+                    <PanelLeftClose className="h-5 w-5" />
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          {!collapsed && (
+            <>
+              {/* 这一块只剩「新建档案」：搜索已上移到 header 的图标位 */}
+              <div className="px-3 pb-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  className="flex w-full items-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm text-white transition-colors hover:bg-brand"
+                >
+                  <Plus className="h-4 w-4" /> 新建档案
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-2">
+                {isLoading ? (
+                  <p className="px-3 py-2 text-sm text-ink-soft">加载中…</p>
+                ) : (
+                  <MemberTree
+                    members={members}
+                    activeMemberId={memberId}
+                    onEdit={setEditingMember}
+                    onDelete={setDeletingMember}
+                  />
+                )}
+              </div>
+            </>
+          )}
+
+          {!collapsed && (
+            <div className="shrink-0 border-t border-black/10 px-3 py-3">
+              {/* 头像 + 完整 email 整行即菜单触发器；退出登录收进菜单，
+                  避免一条高频误触的按钮长期贴在侧栏底部。 */}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="账户菜单"
+                    className="flex w-full items-center gap-2 rounded-lg px-1 py-1 text-left outline-none transition-colors hover:bg-black/5 focus-visible:bg-black/5"
+                  >
+                    <span
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand text-sm font-semibold text-white"
+                      aria-hidden
+                    >
+                      {avatarInitial}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-sm text-ink-soft">
+                      {me?.user.email}
+                    </span>
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-52">
+                  <DropdownMenuItem onSelect={() => logout.mutate()}>
+                    <LogOut className="h-4 w-4" /> 退出登录
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
-          </>
-        )}
+          )}
+        </aside>
 
-        {!collapsed && (
-          <div className="shrink-0 border-t border-white/10 px-3 py-3">
-            <div className="mb-2 truncate text-xs text-white/60">{me?.user.email}</div>
-            <button
-              type="button"
-              onClick={() => logout.mutate()}
-              className="flex items-center gap-2 text-sm text-white/80 hover:text-white"
-            >
-              <LogOut className="h-4 w-4" /> 退出登录
-            </button>
-          </div>
-        )}
-      </aside>
-
-      {/* 右栏：内容区，自己持有唯一的纵向滚动条 */}
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {members.length === 0 && !isLoading ? (
-          // 空态也放进滚动容器：矮视口下「创建第一个档案」按钮不能被 overflow-hidden 裁掉
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <EmptyState onCreate={() => setCreateOpen(true)} />
-          </div>
-        ) : memberId ? (
-          // key={memberId}：切换成员时重建上传队列，避免上一位成员的队列串味
-          <UploadProvider key={memberId} memberId={memberId}>
+        {/* 右栏：内容区，自己持有唯一的纵向滚动条 */}
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {members.length === 0 && !isLoading ? (
+            // 空态也放进滚动容器：矮视口下「创建第一个档案」按钮不能被 overflow-hidden 裁掉
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <Outlet />
+              <EmptyState onCreate={() => setCreateOpen(true)} />
             </div>
-          </UploadProvider>
-        ) : (
-          // 有档案却没选中只是过渡态：members 还在加载，或上面的自动选中还没生效
-          <div className="grid h-full place-items-center text-ink-soft">加载中…</div>
-        )}
-      </main>
+          ) : memberId ? (
+            // key={memberId}：切换成员时重建上传队列，避免上一位成员的队列串味
+            <UploadProvider key={memberId} memberId={memberId}>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <Outlet />
+              </div>
+            </UploadProvider>
+          ) : (
+            // 有档案却没选中只是过渡态：members 还在加载，或上面的自动选中还没生效
+            <div className="grid h-full place-items-center text-ink-soft">加载中…</div>
+          )}
+        </main>
 
-      <MemberFormDialog mode="create" open={createOpen} onOpenChange={setCreateOpen} />
-      {editingMember && (
-        <MemberFormDialog
-          mode="edit"
-          member={editingMember}
-          open
-          onOpenChange={(open) => !open && setEditingMember(null)}
+        <MemberFormDialog mode="create" open={createOpen} onOpenChange={setCreateOpen} />
+        {editingMember && (
+          <MemberFormDialog
+            mode="edit"
+            member={editingMember}
+            open
+            onOpenChange={(open) => !open && setEditingMember(null)}
+          />
+        )}
+        <DeleteMemberDialog
+          member={deletingMember}
+          open={deletingMember !== null}
+          onOpenChange={(open) => !open && setDeletingMember(null)}
+          onDeleted={handleDeleted}
         />
-      )}
-      <DeleteMemberDialog
-        member={deletingMember}
-        open={deletingMember !== null}
-        onOpenChange={(open) => !open && setDeletingMember(null)}
-        onDeleted={handleDeleted}
-      />
-    </div>
+      </div>
+    </TooltipProvider>
   );
 }

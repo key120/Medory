@@ -45,7 +45,7 @@ export function MemberRow({
               expanded || onDocumentsRoute || onConversationsRoute ? "收起" : "展开"
             } ${member.name} 的二级目录`}
             aria-expanded={showChildren}
-            className="ml-1 flex h-6 w-5 shrink-0 items-center justify-center rounded text-white/50 transition-colors hover:text-white"
+            className="ml-1 flex h-6 w-5 shrink-0 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink"
           >
             {showChildren ? (
               <ChevronDown className="h-3.5 w-3.5" aria-hidden />
@@ -61,8 +61,8 @@ export function MemberRow({
           to={`/members/${member.id}`}
           onClick={onNavigate}
           className={cn(
-            "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-white/80 transition-colors hover:bg-white/10",
-            active && "bg-white/15 text-white"
+            "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-ink-soft transition-colors hover:bg-black/5",
+            active && "bg-green-light text-house"
           )}
         >
           <User className="h-4 w-4 shrink-0" />
@@ -96,14 +96,14 @@ export function MemberRow({
           onClick={onNavigate}
           className={({ isActive }) =>
             cn(
-              "ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-white/70 transition-colors hover:bg-white/10 hover:text-white",
-              isActive && "bg-white/15 text-white"
+              "ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
+              isActive && "bg-green-light text-house"
             )
           }
         >
           <FolderHeart className="h-4 w-4 shrink-0" aria-hidden />
           <span className="truncate">健康资料</span>
-          <span className="ml-auto tabular-nums text-xs text-white/50">{member.document_count}</span>
+          <span className="ml-auto tabular-nums text-xs text-ink-soft">{member.document_count}</span>
         </NavLink>
       )}
 
@@ -112,10 +112,10 @@ export function MemberRow({
           {/* 会话没有独立索引页（成员/会话路由直达详情），所以这里只是分组标题，
               不做成链到不存在页面的链接；计数读成员列表回传的 conversation_count，
               不依赖子项列表是否已加载。 */}
-          <div className="ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-white/70">
+          <div className="ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-ink-soft">
             <MessageSquare className="h-4 w-4 shrink-0" aria-hidden />
             <span className="truncate">咨询会话</span>
-            <span className="ml-auto tabular-nums text-xs text-white/50">
+            <span className="ml-auto tabular-nums text-xs text-ink-soft">
               {member.conversation_count}
             </span>
           </div>
@@ -126,8 +126,8 @@ export function MemberRow({
               onClick={onNavigate}
               className={({ isActive }) =>
                 cn(
-                  "ml-11 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-white/70 transition-colors hover:bg-white/10 hover:text-white",
-                  isActive && "bg-white/15 text-white"
+                  "ml-11 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
+                  isActive && "bg-green-light text-house"
                 )
               }
             >

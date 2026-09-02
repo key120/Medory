@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SearchResults } from "@medory/shared";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { SearchPopover } from "./SearchPopover";
 
 const results: SearchResults = {
@@ -22,14 +23,18 @@ function LocationProbe() {
   return <output aria-label="当前路由">{useLocation().pathname}</output>;
 }
 
-function renderPopover(variant: "field" | "icon" = "field") {
+// 收起态（side="right"）的触发器带 Radix Tooltip，必须有 TooltipProvider 祖先，
+// 否则 Radix 直接抛「must be used within TooltipProvider」。生产里由 AppShell 提供。
+function renderPopover(side: "bottom" | "right" = "bottom") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/"]}>
-        <SearchPopover variant={variant} />
-        <LocationProbe />
-      </MemoryRouter>
+      <TooltipProvider delayDuration={0}>
+        <MemoryRouter initialEntries={["/"]}>
+          <SearchPopover side={side} />
+          <LocationProbe />
+        </MemoryRouter>
+      </TooltipProvider>
     </QueryClientProvider>
   );
 }
@@ -70,7 +75,7 @@ async function typeQuery(query: string) {
 describe("SearchPopover", () => {
   it("输入做防抖：停顿不足 250ms 不发请求，停顿后才发且只发一次", async () => {
     renderPopover();
-    const user = await openPanel(/搜索档案/);
+    const user = await openPanel("搜索");
 
     const input = screen.getByLabelText("搜索档案、会话、资料");
     await user.type(input, "妈妈");
@@ -88,7 +93,7 @@ describe("SearchPopover", () => {
 
   it("结果按档案/会话/资料三组展示", async () => {
     renderPopover();
-    await openPanel(/搜索档案/);
+    await openPanel("搜索");
     await typeQuery("妈妈");
 
     expect(screen.getByRole("heading", { name: "档案" })).toBeTruthy();
@@ -101,7 +106,7 @@ describe("SearchPopover", () => {
 
   it("空输入只显示提示，不发请求", async () => {
     renderPopover();
-    await openPanel(/搜索档案/);
+    await openPanel("搜索");
 
     expect(screen.getByText(/输入关键词/)).toBeTruthy();
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
@@ -112,7 +117,7 @@ describe("SearchPopover", () => {
       new Response(JSON.stringify(emptyResults), { status: 200 })
     );
     renderPopover();
-    await openPanel(/搜索档案/);
+    await openPanel("搜索");
     await typeQuery("不存在");
 
     expect(screen.getByText("未找到匹配结果")).toBeTruthy();
@@ -123,7 +128,7 @@ describe("SearchPopover", () => {
       new Response(JSON.stringify({ error: "HTTP_500" }), { status: 500 })
     );
     renderPopover();
-    await openPanel(/搜索档案/);
+    await openPanel("搜索");
     await typeQuery("妈妈");
 
     expect(screen.getByText("搜索失败，请稍后重试")).toBeTruthy();
@@ -131,7 +136,7 @@ describe("SearchPopover", () => {
 
   it("点击档案结果导航到成员主页并关闭弹层", async () => {
     renderPopover();
-    const user = await openPanel(/搜索档案/);
+    const user = await openPanel("搜索");
     await typeQuery("妈妈");
 
     await user.click(screen.getByRole("button", { name: "妈妈" }));
@@ -142,7 +147,7 @@ describe("SearchPopover", () => {
 
   it("点击会话结果导航到成员作用域会话路由", async () => {
     renderPopover();
-    const user = await openPanel(/搜索档案/);
+    const user = await openPanel("搜索");
     await typeQuery("妈妈");
 
     await user.click(screen.getByRole("button", { name: /血糖咨询/ }));
@@ -154,7 +159,7 @@ describe("SearchPopover", () => {
 
   it("点击资料结果导航到成员资料页（不虚构文档详情路由）", async () => {
     renderPopover();
-    const user = await openPanel(/搜索档案/);
+    const user = await openPanel("搜索");
     await typeQuery("妈妈");
 
     await user.click(screen.getByRole("button", { name: /化验单\.pdf/ }));
@@ -163,7 +168,7 @@ describe("SearchPopover", () => {
   });
 
   it("收起态图标入口共用同一个弹层内容", async () => {
-    renderPopover("icon");
+    renderPopover("right");
     await openPanel("搜索");
     await typeQuery("妈妈");
 
