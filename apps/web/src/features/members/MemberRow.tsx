@@ -61,7 +61,9 @@ export function MemberRow({
           to={`/members/${member.id}`}
           onClick={onNavigate}
           className={cn(
-            "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-ink-soft transition-colors hover:bg-black/5",
+            // 成员名是侧栏的主导航项，用主文本色（与「编辑/删除」菜单项同一档）；
+            // 二级项与计数徽标才降到 ink-soft / black-40，层级靠这三档拉开。
+            "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-ink transition-colors hover:bg-black/5",
             active && "bg-green-light text-house"
           )}
         >
@@ -103,7 +105,7 @@ export function MemberRow({
         >
           <FolderHeart className="h-4 w-4 shrink-0" aria-hidden />
           <span className="truncate">健康资料</span>
-          <span className="ml-auto tabular-nums text-xs text-ink-soft">{member.document_count}</span>
+          <span className="ml-auto tabular-nums text-xs text-black/40">{member.document_count}</span>
         </NavLink>
       )}
 
@@ -115,7 +117,7 @@ export function MemberRow({
           <div className="ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-ink-soft">
             <MessageSquare className="h-4 w-4 shrink-0" aria-hidden />
             <span className="truncate">咨询会话</span>
-            <span className="ml-auto tabular-nums text-xs text-ink-soft">
+            <span className="ml-auto tabular-nums text-xs text-black/40">
               {member.conversation_count}
             </span>
           </div>

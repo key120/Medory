@@ -41,13 +41,15 @@ export function CollapsedMemberMenu({
         side="right"
         align="start"
         sideOffset={8}
-        className="flex max-h-[min(70vh,32rem)] w-64 flex-col p-2"
+        // 与 DropdownMenuContent 同一套菜单配方（overflow-hidden + p-1），
+        // 折叠态这个弹层和成员行的「编辑/删除」菜单在视觉上属于同一族。
+        className="flex max-h-[min(70vh,32rem)] w-64 flex-col overflow-hidden p-1"
       >
-        <h2 className="px-3 pb-2 pt-1 text-sm font-semibold text-ink">健康档案</h2>
+        <h2 className="px-2 pb-1 pt-1.5 text-xs font-semibold text-ink-soft">健康档案</h2>
         {/* 弹层本身即白底，成员行沿用侧栏那套浅底样式，这里只保留滚动 */}
         <div className="overflow-y-auto">
           {members.length === 0 ? (
-            <p className="px-3 py-4 text-center text-sm text-ink-soft">暂无健康档案</p>
+            <p className="px-2 py-4 text-center text-sm text-ink-soft">暂无健康档案</p>
           ) : (
             <div className="space-y-1">
               {members.map((member) => (
