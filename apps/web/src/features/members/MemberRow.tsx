@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { NavLink, useMatch } from "react-router-dom";
-import { ChevronDown, ChevronRight, FolderHeart, MessageSquare, User } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderHeart, User } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
 import { cn } from "@/lib/utils";
 import { useConversations } from "@/features/chat/useConversations";
+import { ConversationRow } from "@/features/chat/ConversationRow";
 import { MemberActionsMenu, type MemberActionCallbacks } from "./MemberActionsMenu";
 
 interface MemberRowProps extends MemberActionCallbacks {
@@ -118,25 +119,17 @@ export function MemberRow({
       )}
 
       {/* 会话没有分组标题也没有索引页：每个会话直接作为二级项列在「健康资料」
-          旁边（同 ml-7、同图标位），少一层纯装饰的目录。conversation_count 因此
-          不再单独展示——会话本身已经逐条列出来了。 */}
+          旁边（同 ml-7、文字左边缘对齐），少一层纯装饰的目录。会话自身不带图标，
+          重命名/删除与截断气泡都收在 ConversationRow 里。 */}
       {showChildren &&
         hasConversations &&
         conversations.map((conv) => (
-          <NavLink
+          <ConversationRow
             key={conv.id}
-            to={`/members/${member.id}/conversations/${conv.id}`}
-            onClick={onNavigate}
-            className={({ isActive }) =>
-              cn(
-                "ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
-                isActive && "bg-black/5 text-ink hover:bg-black/[0.08]"
-              )
-            }
-          >
-            <MessageSquare className="h-4 w-4 shrink-0" aria-hidden />
-            <span className="truncate">{conv.title}</span>
-          </NavLink>
+            memberId={member.id}
+            conversation={conv}
+            onNavigate={onNavigate}
+          />
         ))}
     </div>
   );

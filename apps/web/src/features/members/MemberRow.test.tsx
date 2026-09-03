@@ -5,6 +5,7 @@ import type { ReactElement } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationSummary, MemberSummary } from "@medory/shared";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { MemberRow } from "./MemberRow";
 
 const members: MemberSummary[] = [
@@ -56,7 +57,13 @@ function withQueryClient(ui: ReactElement) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>;
+  // 会话项（ConversationRow）内含 Radix Tooltip，生产里 Provider 由 AppShell 挂一次；
+  // 单独渲染 MemberRow 时缺 Provider 祖先会直接抛错。delayDuration=0：这里不测延迟手感。
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider delayDuration={0}>{ui}</TooltipProvider>
+    </QueryClientProvider>
+  );
 }
 
 function renderRows(onEdit = vi.fn(), onDelete = vi.fn()) {
@@ -287,8 +294,13 @@ describe("MemberRow 会话二级项", () => {
       el.className.split(" ").filter((c) => c.startsWith("ml-"));
     expect(indentOf(docs)).toEqual(["ml-7"]);
     expect(indentOf(conv)).toEqual(indentOf(docs));
-    // 两者都带图标位，文字左边缘才真正对齐
+    // 会话不带图标，但必须留一个与「健康资料」图标等宽的占位，文字左边缘才对齐。
+    // jsdom 没有布局引擎，只能按结构断言：占位是首个子元素、与图标同为 h-4 w-4。
+    expect(conv.querySelectorAll("svg")).toHaveLength(0);
     expect(docs.querySelectorAll("svg")).toHaveLength(1);
-    expect(conv.querySelectorAll("svg")).toHaveLength(1);
+    const spacer = conv.firstElementChild;
+    expect(spacer?.getAttribute("aria-hidden")).toBe("true");
+    expect(spacer?.className.split(" ")).toEqual(expect.arrayContaining(["h-4", "w-4"]));
+    expect(docs.querySelector("svg")?.getAttribute("class")).toContain("h-4 w-4");
   });
 });

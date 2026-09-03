@@ -169,7 +169,8 @@ export function AppShell() {
                   <Plus className="h-4 w-4" /> 新建档案
                 </button>
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto px-2">
+              {/* px-3 与上面的「新建档案」块同一档左右留白（12px），成员树不再比它窄一档 */}
+              <div className="min-h-0 flex-1 overflow-y-auto px-3">
                 {isLoading ? (
                   <p className="px-3 py-2 text-sm text-ink-soft">加载中…</p>
                 ) : (

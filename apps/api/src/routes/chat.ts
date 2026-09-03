@@ -7,6 +7,7 @@ import { requireMemberAccess } from "../middleware/require-member-access";
 import { requireConversationAccess } from "../middleware/require-conversation-access";
 import { CrossMemberLeakError, retrieve } from "../services/retrieval";
 import { buildChatPrompt } from "../services/chat-context";
+import { AUTO_TITLE_MAX_CHARS, buildTitlePrompt } from "../prompts/chat";
 import { parseCitationMarkers } from "../services/citations";
 import { createLLMProvider } from "../services/llm/config";
 import type { VectorIndex } from "../services/vector-index";
@@ -69,6 +70,40 @@ interface HistoryRow {
   created_at: number;
 }
 
+/** 正则元字符转义：成员名是用户自由输入，可能含 `.`、`(`、`*` 等。 */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 是否仍是 conversations.ts 创建时写入的默认标题（`与{成员名}的会话 · YYYY-MM-DD`）。
+ * 这是「用户没手动命名过」的唯一判据——没有独立的 title_source 列，也不该为此加一列。
+ * 日期必须按模式匹配而不是与今天比对：会话可能是几天前建的。
+ */
+function isDefaultConversationTitle(title: string, memberName: string): boolean {
+  return new RegExp(`^与${escapeRegExp(memberName)}的会话 · \\d{4}-\\d{2}-\\d{2}$`).test(title);
+}
+
+/**
+ * 把模型返回的标题收拾成能直接落库的形态。模型即便被明确要求也常带引号、
+ * 「标题：」前缀、句末标点或换行，而这里的输出直接进 conversations.title。
+ * 收拾不出有效内容就返回 null（调用方保持默认标题）。
+ */
+function sanitizeAutoTitle(raw: string): string | null {
+  const firstLine = raw.trim().split("\n")[0] ?? "";
+  const title = firstLine
+    .replace(/^(标题|会话标题|title)\s*[:：]\s*/i, "")
+    .replace(/^[“"'「『《]+|[”"'」』》]+$/g, "")
+    .replace(/[。．.!！?？；;、,，]+$/, "")
+    .trim()
+    .slice(0, AUTO_TITLE_MAX_CHARS);
+  if (title.length === 0) return null;
+  // 标题里不该出现结构化标记。模型偶尔会回一段 JSON 或带标签的内容，截断后落进
+  // 侧栏就是一行乱码；宁可保留默认标题，也不要写一个明显不是标题的值。
+  if (/[{}[\]<>"]/.test(title)) return null;
+  return title;
+}
+
 /**
  * 引用来源是本轮检索的快照：「检索完成 → 模型流式输出」之间存在文档被删除的竞态窗口。
  * 落库前必须复查全部被引用 chunk 仍存在且属于当前成员——悬空来源绝不能进 messages.citations，
@@ -99,6 +134,44 @@ async function citedChunksStillExist(
  * ⑤ 引用白名单解析与来源复查 → ⑥ finalize UPDATE 刷 updated_at（再次哨兵）+ assistant 行 →
  * 引用事件 → message-complete。所有失败路径都只发一个稳定码 error 事件且绝不写 assistant。
  */
+/**
+ * 首轮问答后把默认标题换成一句主题概括（规格外的可用性改进，用户 2026-09-03 指定）。
+ *
+ * 两个前提同时成立才动手，缺一不可：
+ * 1. **这是首轮**（调用方保证 history 为空）——之后每轮都重新总结既费一次模型调用，
+ *    也会让侧栏标题在用户眼前反复跳动。
+ * 2. **标题仍是创建时的默认格式**（`与{成员名}的会话 · YYYY-MM-DD`）——用户手动改过名
+ *    就绝不覆盖。首轮之前就改名的情况因此也被挡住，不只靠「首轮」这一条。
+ *
+ * 全程静默失败：回答已经落库并发给用户了，标题只是锦上添花。模型抽风、返回空串、
+ * 超长、会话已被并发删除，一律保持默认标题，绝不把错误冒泡成 error 事件。
+ *
+ * 刻意不刷 `updated_at`：它的语义是「最后活跃时间」，本轮的 finalize 已经刷过；
+ * 这里再刷一次没有意义（与 PATCH 重命名不动它同一条纪律）。
+ */
+async function autoTitleFirstTurn(
+  deps: ChatRouteDeps,
+  args: { memberId: string; userId: string; conversationId: string; memberName: string },
+  question: string,
+  answer: string,
+): Promise<void> {
+  const { memberId, userId, conversationId, memberName } = args;
+  const row = await deps.db
+    .prepare("SELECT title FROM conversations WHERE id = ? AND member_id = ? AND user_id = ?")
+    .bind(conversationId, memberId, userId)
+    .first<{ title: string }>();
+  if (!row || !isDefaultConversationTitle(row.title, memberName)) return;
+
+  const raw = await deps.provider.chat(buildTitlePrompt(question, answer));
+  const title = sanitizeAutoTitle(raw);
+  if (!title) return;
+
+  await deps.db
+    .prepare("UPDATE conversations SET title = ? WHERE id = ? AND member_id = ? AND user_id = ?")
+    .bind(title, conversationId, memberId, userId)
+    .run();
+}
+
 export async function runChatTurn(deps: ChatRouteDeps, args: ChatTurnArgs, sink: ChatTurnSink): Promise<void> {
   const { db } = deps;
   const { memberId, userId, conversationId, question, signal } = args;
@@ -275,6 +348,24 @@ export async function runChatTurn(deps: ChatRouteDeps, args: ChatTurnArgs, sink:
     } catch (err) {
       await sink({ type: "error", code: errorCodeOf(err) });
       return;
+    }
+
+    // ---- ⑦ 首轮自动标题。必须排在 message-complete **之后**：它是可用性增强，
+    // 不能让一次额外的模型调用推迟用户看到回答，更不能因为它失败而毁掉一轮成功问答。
+    // 但仍在 sink 关闭之前完成——前端在流读完后才失效会话列表，标题这时已经落库，
+    // 那次重取就能直接拿到新标题，不需要为它新增 SSE 事件类型。
+    // 整块 try/catch 静默：任何异常都只是保留默认标题。
+    if (history.length === 0) {
+      try {
+        await autoTitleFirstTurn(
+          deps,
+          { memberId, userId, conversationId, memberName: retrieval.member.name },
+          question,
+          content,
+        );
+      } catch {
+        /* 标题生成失败不影响本轮问答，保持默认标题 */
+      }
     }
     return;
   } catch (err) {

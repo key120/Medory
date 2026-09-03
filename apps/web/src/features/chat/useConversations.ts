@@ -53,3 +53,51 @@ export function useCreateConversation(memberId: string | undefined) {
     },
   });
 }
+
+/**
+ * 重命名会话。只失效会话列表与该会话详情——`conversation_count` 没变，所以
+ * 不碰 `["members"]`（多失效一次会让整个成员列表重取，纯浪费）。
+ *
+ * 服务端刻意不刷新 `updated_at`（列表按「最后活跃时间」倒序），所以改名不会让
+ * 陈旧会话跳到今天活跃会话之前——前端也不要自己重排。
+ */
+export function useRenameConversation(memberId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ conversationId, title }: { conversationId: string; title: string }) =>
+      api.patch<ConversationSummary>(
+        `/api/members/${memberId}/conversations/${conversationId}`,
+        { title }
+      ),
+    onSuccess: (_data, { conversationId }) => {
+      if (!memberId) return;
+      void qc.invalidateQueries({ queryKey: conversationsQueryKey(memberId), exact: true });
+      void qc.invalidateQueries({
+        queryKey: conversationQueryKey(memberId, conversationId),
+        exact: true,
+      });
+    },
+  });
+}
+
+/**
+ * 删除会话。除会话列表外**必须**失效 `["members"]`：`conversation_count` 归 0 时
+ * `MemberRow` 的 `hasConversations` 转 false，整个会话区（以及会话列表 query 的
+ * `enabled`）要跟着收起；漏失效会留下一串指向已删会话的死链接。这与
+ * `useCreateConversation` 为「第一个会话」失效 `["members"]` 是同一枚硬币的两面。
+ *
+ * 该会话的详情缓存直接 remove 而非 invalidate：行已经不存在，重取只会拿到 404。
+ */
+export function useDeleteConversation(memberId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (conversationId: string) =>
+      api.del<{ ok: true }>(`/api/members/${memberId}/conversations/${conversationId}`),
+    onSuccess: (_data, conversationId) => {
+      if (!memberId) return;
+      qc.removeQueries({ queryKey: conversationQueryKey(memberId, conversationId), exact: true });
+      void qc.invalidateQueries({ queryKey: conversationsQueryKey(memberId), exact: true });
+      void qc.invalidateQueries({ queryKey: ["members"] });
+    },
+  });
+}

@@ -744,3 +744,131 @@ describe("中止与 finalize 竞态", () => {
     expect(await messagesFor("conv-memdel")).toEqual([]);
   });
 });
+
+describe("首轮自动标题", () => {
+  const MEMBER = "妈妈";
+
+  /** 默认格式标题（conversations.ts 创建时写的那种），自动标题只认这一种。 */
+  async function seedDefaultTitled(id: string, memberId: string, userId: string, title?: string) {
+    await env.DB.prepare(
+      `INSERT INTO conversations (id, member_id, user_id, title, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+      // updated_at 刻意取一个远早于注入时钟的小值：注入 clock 的基准是 beforeEach 时刻的
+      // Date.now()，直接用 Date.now() 播种会让「本轮刷新了 updated_at」的断言偶发翻转。
+      .bind(id, memberId, userId, title ?? `与${MEMBER}的会话 · 2026-09-03`, 1000, 1000)
+      .run();
+  }
+
+  async function titleOf(id: string): Promise<string> {
+    const row = await env.DB.prepare("SELECT title FROM conversations WHERE id = ?")
+      .bind(id)
+      .first<{ title: string }>();
+    return row?.title ?? "";
+  }
+
+  /** 一轮成功问答：两个 token + done。 */
+  function scriptOneTurn() {
+    fakeProvider.chatStreamResults = [
+      [
+        { type: "token", delta: "建议定期" },
+        { type: "token", delta: "复查血糖。" },
+        { type: "done", model: "fake-chat" },
+      ],
+    ];
+  }
+
+  it("首轮结束后把默认标题换成模型给的短标题，且不刷新 updated_at", async () => {
+    const u = await registerAndCreateMember("auto-title-ok@example.com", MEMBER);
+    await seedDefaultTitled("conv-t1", u.memberId, u.userId);
+    const before = await convRow("conv-t1");
+    scriptOneTurn();
+    fakeProvider.chatResults = ["血糖复查建议"];
+
+    const res = await post(u.cookie, u.memberId, "conv-t1", "血糖要不要复查");
+    const events = await readSse(res);
+    expect(events.at(-1)?.type).toBe("message-complete");
+
+    expect(await titleOf("conv-t1")).toBe("血糖复查建议");
+    // 标题生成用的是 chat（非流式）能力，恰好一次
+    expect(fakeProvider.chatCalls).toHaveLength(1);
+    // updated_at 由本轮 finalize 刷新，自动标题这一步不得再动它
+    const after = await convRow("conv-t1");
+    expect(after?.updated_at).toBeGreaterThan(before!.updated_at);
+  });
+
+  it("标题不是默认格式（用户已改名）时绝不覆盖，也不调用模型", async () => {
+    const u = await registerAndCreateMember("auto-title-manual@example.com", MEMBER);
+    await seedDefaultTitled("conv-t2", u.memberId, u.userId, "我自己起的名字");
+    scriptOneTurn();
+    fakeProvider.chatResults = ["不该被用到"];
+
+    const events = await readSse(await post(u.cookie, u.memberId, "conv-t2", "血糖要不要复查"));
+    expect(events.at(-1)?.type).toBe("message-complete");
+
+    expect(await titleOf("conv-t2")).toBe("我自己起的名字");
+    expect(fakeProvider.chatCalls).toEqual([]);
+  });
+
+  it("非首轮不再生成标题（历史非空即跳过）", async () => {
+    const u = await registerAndCreateMember("auto-title-second@example.com", MEMBER);
+    await seedDefaultTitled("conv-t3", u.memberId, u.userId);
+    // 先塞一轮历史，使本次请求成为第二轮
+    await env.DB.prepare(
+      `INSERT INTO messages (id, conversation_id, member_id, role, content, citations, created_at)
+       VALUES ('m-prev-u', 'conv-t3', ?, 'user', '上一轮问题', '[]', 1),
+              ('m-prev-a', 'conv-t3', ?, 'assistant', '上一轮回答', '[]', 2)`
+    )
+      .bind(u.memberId, u.memberId)
+      .run();
+    scriptOneTurn();
+    fakeProvider.chatResults = ["不该被用到"];
+
+    const events = await readSse(await post(u.cookie, u.memberId, "conv-t3", "再问一次"));
+    expect(events.at(-1)?.type).toBe("message-complete");
+
+    expect(await titleOf("conv-t3")).toBe(`与${MEMBER}的会话 · 2026-09-03`);
+    expect(fakeProvider.chatCalls).toEqual([]);
+  });
+
+  it("清洗模型输出：去前缀/引号/句末标点并截断到上限", async () => {
+    const u = await registerAndCreateMember("auto-title-clean@example.com", MEMBER);
+    await seedDefaultTitled("conv-t4", u.memberId, u.userId);
+    scriptOneTurn();
+    fakeProvider.chatResults = ['标题：“血糖复查与饮食结构调整的长期综合管理建议”。\n多余的第二行'];
+
+    await readSse(await post(u.cookie, u.memberId, "conv-t4", "血糖要不要复查"));
+
+    // 前缀「标题：」、成对引号、句末句号、第二行全部去掉，再截到 16 字（原文 20 字）
+    expect(await titleOf("conv-t4")).toBe("血糖复查与饮食结构调整的长期综合");
+  });
+
+  it.each([
+    ["blank", "   "],
+    ["json", JSON.stringify({ payload: {}, facts: [] })],
+    ["angle-tags", "<title>血糖</title>"],
+  ])("模型给出不可用标题（%s）时保留默认标题", async (label, response) => {
+    const u = await registerAndCreateMember(`auto-title-bad-${label}@example.com`, MEMBER);
+    await seedDefaultTitled("conv-t5", u.memberId, u.userId);
+    scriptOneTurn();
+    fakeProvider.chatResults = [response];
+
+    const events = await readSse(await post(u.cookie, u.memberId, "conv-t5", "血糖要不要复查"));
+    // 关键：这一轮问答本身必须照常成功
+    expect(events.at(-1)?.type).toBe("message-complete");
+    expect(await titleOf("conv-t5")).toBe(`与${MEMBER}的会话 · 2026-09-03`);
+  });
+
+  it("标题模型抛错时保留默认标题，且本轮问答仍然成功落库", async () => {
+    const u = await registerAndCreateMember("auto-title-throw@example.com", MEMBER);
+    await seedDefaultTitled("conv-t6", u.memberId, u.userId);
+    scriptOneTurn();
+    fakeProvider.chatResults = [new Error("LLM_HTTP_500")];
+
+    const events = await readSse(await post(u.cookie, u.memberId, "conv-t6", "血糖要不要复查"));
+    expect(events.at(-1)?.type).toBe("message-complete");
+    expect(events.some((event) => event.type === "error")).toBe(false);
+    expect(await titleOf("conv-t6")).toBe(`与${MEMBER}的会话 · 2026-09-03`);
+    expect(await countAssistantMessages("conv-t6")).toBe(1);
+  });
+});

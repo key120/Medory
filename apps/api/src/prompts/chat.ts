@@ -199,3 +199,33 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
 
   return sections.join("\n\n");
 }
+
+/** 自动标题的字数上限。会话列表宽度有限，超过这个长度在侧栏一律被 truncate 掉。 */
+export const AUTO_TITLE_MAX_CHARS = 16;
+
+/** 送进标题模型的回答片段上限：标题只需主题，全文进 prompt 纯属浪费 token。 */
+const TITLE_ANSWER_EXCERPT_CHARS = 400;
+
+/**
+ * 首轮问答后的自动标题 prompt。刻意与问诊 prompt 完全分离：
+ * - 这里**不注入任何成员画像、指标或资料片段**，只给这一轮的问题与回答摘要。
+ *   标题会显示在侧栏（跨会话可见的位置），把画像喂进来毫无必要且扩大暴露面。
+ * - 明确禁止输出引号、句末标点与解释性文字：模型很爱加「标题：」或书名号，
+ *   而这里的输出会直接落进 conversations.title。
+ */
+export function buildTitlePrompt(question: string, answer: string): { role: "system" | "user"; content: string }[] {
+  return [
+    {
+      role: "system",
+      content: [
+        "你是会话标题生成器。根据用户的问题和助手的回答，用简体中文写一个概括这轮对话主题的短标题。",
+        `要求：不超过 ${AUTO_TITLE_MAX_CHARS} 个字；只输出标题本身；不要引号、书名号、句末标点；不要「标题：」这类前缀；不要解释。`,
+        "标题描述话题即可，不要包含任何具体检验数值、机构名或人名。",
+      ].join("\n"),
+    },
+    {
+      role: "user",
+      content: `问题：${question}\n\n回答摘要：${answer.slice(0, TITLE_ANSWER_EXCERPT_CHARS)}`,
+    },
+  ];
+}
