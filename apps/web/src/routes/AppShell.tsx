@@ -157,15 +157,20 @@ export function AppShell() {
             )}
           </div>
 
-          {!collapsed && (
+          {collapsed ? (
+            // 收起态没有成员树可撑高，需要一个 flex-1 占位把底部账户区继续压在
+            // 侧栏最下方——否则头像会跟着图标轨道上移，收起时整块跳一次位置。
+            <div className="min-h-0 flex-1" aria-hidden />
+          ) : (
             <>
               {/* 这一块只剩「新建档案」：搜索已上移到 header 的图标位。
-                  justify-center：图标与文案作为一组在按钮里居中，不再靠左贴边。 */}
+                  justify-center：图标与文案作为一组在按钮里居中，不再靠左贴边。
+                  rounded-pill：与全站按钮（Button 组件、各页 CTA）同一档全圆角。 */}
               <div className="px-3 pb-2">
                 <button
                   type="button"
                   onClick={() => setCreateOpen(true)}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm text-white transition-colors hover:bg-brand"
+                  className="flex w-full items-center justify-center gap-2 rounded-pill bg-accent px-3 py-2 text-sm text-white transition-colors hover:bg-brand"
                 >
                   <Plus className="h-4 w-4" /> 新建档案
                 </button>

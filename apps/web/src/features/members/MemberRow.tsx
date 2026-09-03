@@ -71,10 +71,15 @@ export function MemberRow({
         <NavLink
           to={`/members/${member.id}`}
           onClick={onNavigate}
+          // 双击整行等于点箭头：箭头只有 20px 宽，是个很难瞄的靶子。
+          // 无子目录时不响应（没有可展开的东西）。select-none 防止双击选中成员名。
+          onDoubleClick={
+            hasDocuments || hasConversations ? () => setExpanded((value) => !value) : undefined
+          }
           className={cn(
             // 成员名是侧栏的主导航项，用主文本色（与「编辑/删除」菜单项同一档）；
             // 二级项与计数徽标才降到 ink-soft / black-40，层级靠这三档拉开。
-            "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-ink transition-colors hover:bg-black/5",
+            "flex min-w-0 flex-1 select-none items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-ink transition-colors hover:bg-black/5",
             // 选中态与 hover 同色，所以选中项自己的 hover 要再深一档，
             // 否则鼠标停在当前项上没有任何反馈。cn/tailwind-merge 负责让
             // 这里的 hover 覆盖上一行的 hover。

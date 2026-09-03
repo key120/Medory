@@ -184,6 +184,34 @@ describe("AppShell member management", () => {
     expect(screen.getByText("正在编辑：妈妈")).toBeTruthy();
   });
 
+  it("收起后账户区仍被压在侧栏最底部（有 flex-1 占位顶着）", async () => {
+    const user = userEvent.setup();
+    renderShell("/members/member-a");
+    const aside = document.querySelector("aside")!;
+    // 展开态：成员树那块就是撑高的 flex-1
+    const grower = (el: Element) => el.className.includes("flex-1");
+    expect(Array.from(aside.children).some(grower)).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+
+    const children = Array.from(aside.children);
+    // 账户区必须仍是最后一个子元素，且它前面有个撑高的兄弟——否则头像会随
+    // 图标轨道上移（成员树在收起态被整块移除，没有东西再撑开中间）
+    expect(children.at(-1)?.querySelector('[aria-label="账户菜单"]')).toBeTruthy();
+    expect(children.slice(0, -1).some(grower)).toBe(true);
+  });
+
+  it("「新建档案」按钮用全圆角，与全站按钮一致", () => {
+    renderShell("/members/member-a");
+
+    const button = screen.getByRole("button", { name: "新建档案" });
+    const classes = button.className.split(" ");
+    expect(classes).toContain("rounded-pill");
+    expect(classes).not.toContain("rounded-lg");
+    // 图标与文案作为一组居中
+    expect(classes).toContain("justify-center");
+  });
+
   it("shows expand, create, search, and member-menu icon buttons when collapsed", async () => {
     const user = userEvent.setup();
     renderShell("/members/member-a");

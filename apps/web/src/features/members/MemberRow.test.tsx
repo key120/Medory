@@ -221,6 +221,28 @@ describe("MemberRow 会话二级项", () => {
     );
   }
 
+  it("双击成员行等于点箭头：可展开也可折叠", async () => {
+    const user = userEvent.setup();
+    renderOne(withConv);
+    expect(screen.queryByRole("link", { name: "血糖咨询" })).toBeNull();
+
+    await user.dblClick(screen.getByRole("link", { name: "妈妈" }));
+    expect(await screen.findByRole("link", { name: "血糖咨询" })).toBeTruthy();
+
+    await user.dblClick(screen.getByRole("link", { name: "妈妈" }));
+    expect(screen.queryByRole("link", { name: "血糖咨询" })).toBeNull();
+  });
+
+  it("无子目录的成员双击不产生二级目录", async () => {
+    const user = userEvent.setup();
+    renderOne(members[0]);
+
+    await user.dblClick(screen.getByRole("link", { name: "妈妈" }));
+
+    expect(screen.queryByRole("link", { name: /健康资料/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /的二级目录/ })).toBeNull();
+  });
+
   it("站在会话深路由上时箭头仍能真正折叠（回归：曾经点了没反应）", async () => {
     const user = userEvent.setup();
     // 深路由 ⇒ 默认展开
