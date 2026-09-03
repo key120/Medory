@@ -58,4 +58,20 @@ describe("MemberIdentityBar", () => {
     expect(screen.queryByText(/岁/)).toBeNull();
     expect(screen.getByText("妈妈")).toBeTruthy();
   });
+
+  it("不再是卡片：与页面同底、无阴影，底边分割线画在整宽外层上", () => {
+    const { container } = render(<MemberIdentityBar member={member} />);
+    const band = container.firstElementChild as HTMLElement;
+
+    expect(band.className).toContain("bg-canvas");
+    expect(band.className).toContain("border-b");
+    expect(band.className).not.toContain("shadow-");
+    expect(band.className).not.toContain("rounded-");
+    // 外层整宽 ⇒ 分割线一直延伸到视口右缘；居中列只在内层
+    expect(band.className).not.toContain("max-w-");
+    const column = band.firstElementChild as HTMLElement;
+    expect(column.className).toContain("mx-auto");
+    expect(column.className).toContain("max-w-3xl");
+    expect(column.textContent).toContain("妈妈");
+  });
 });

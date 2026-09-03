@@ -13,8 +13,11 @@ export interface MessageBubbleProps {
    * （没有 rehype-raw），天然满足「不渲染原始 HTML」的约束。
    */
   citations?: Citation[];
-  /** 点击引用卡时回调（抽屉由持有 memberId 的父级渲染）；未传时卡片点击为空操作 */
-  onCitationOpen?: (citation: Citation) => void;
+  /**
+   * 点击引用卡时回调，参数是**该份资料在本轮的全部引用**（抽屉由持有 memberId 的
+   * 父级渲染）；未传时卡片点击为空操作。
+   */
+  onCitationOpen?: (citations: Citation[]) => void;
 }
 
 export function MessageBubble({ role, content, citations = [], onCitationOpen }: MessageBubbleProps) {
@@ -23,8 +26,16 @@ export function MessageBubble({ role, content, citations = [], onCitationOpen }:
     <div className={cn("flex w-full", isUser ? "justify-end" : "justify-start")}>
       <div
         className={cn(
-          "max-w-[85%] rounded-card px-4 py-3 text-sm leading-relaxed shadow-soft sm:max-w-[75%]",
-          isUser ? "bg-accent text-white" : "bg-card text-ink"
+          "px-4 py-3 text-base leading-relaxed",
+          isUser
+            // 提问气泡：浅绿底 + 大圆角、无阴影。green-light 直接铺满偏重，取它 50%
+            // 压在近白 canvas 上（≈ #e8f2ed）——仍是同一枚绿 token，不新增颜色。
+            // 底色从 accent 深绿换成浅绿后，文字必须一并从 text-white 改回 text-ink，
+            // 否则浅底白字读不出来。
+            ? "max-w-[85%] rounded-3xl bg-green-light/50 text-ink sm:max-w-[75%]"
+            // 回答不再是一张卡：整宽 + 与页面同底（canvas）+ 无阴影 ⇒ 视觉上没有卡片边界。
+            // 这是唯一一处 bg-canvas 用在非页面外壳的地方，就是为了"消掉卡片"。
+            : "w-full bg-canvas text-ink"
         )}
       >
         <div className="break-words [&_a]:text-accent [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-black/15 [&_blockquote]:pl-3 [&_code]:text-xs [&_li]:ml-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_pre]:overflow-x-auto [&_strong]:font-semibold [&_table]:my-2 [&_table]:w-full [&_table]:text-xs [&_td]:border [&_td]:border-black/10 [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-black/10 [&_th]:px-2 [&_th]:py-1 [&_ul]:list-disc [&_ul]:pl-5">

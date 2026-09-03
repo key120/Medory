@@ -43,7 +43,10 @@ export function ConversationView() {
   const isEmpty = conversation.messages.length === 0 && !chat.pendingTurn;
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-3xl min-w-0 flex-col px-4 pt-4 sm:px-6">
+    // 整宽三段式：身份条 / 消息滚动区 / 输入框。max-w-3xl 的居中列下沉到每一段
+    // 内部（身份条与 MessageList 各自负责），外层不再限宽——否则滚动条会被限在
+    // 居中列的右缘，而不是贴着视口最右侧（见 MessageList 的注释）。
+    <div className="flex h-full w-full min-w-0 flex-col">
       <MemberIdentityBar member={member} />
       {isEmpty ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 p-6 text-center">
@@ -60,21 +63,23 @@ export function ConversationView() {
           memberId={memberId}
         />
       )}
-      {chat.error && (
-        <div
-          role="alert"
-          className="mb-2 flex items-center justify-between gap-3 rounded-card border border-danger/30 bg-danger/5 px-4 py-2 text-sm text-danger"
-        >
-          <span className="min-w-0 truncate">请求失败（{chat.error}）</span>
-          {/* 文案对齐真实行为：后端在流开始前已落库 user 行，此处是「重新提出同一问题」
-              （会新增一条 user 行），不是幂等重发——所以不叫「重试」。 */}
-          <Button variant="outline" size="sm" onClick={chat.retry}>
-            重新提问
-          </Button>
+      <div className="mx-auto w-full max-w-3xl px-4 sm:px-6">
+        {chat.error && (
+          <div
+            role="alert"
+            className="mb-2 flex items-center justify-between gap-3 rounded-card border border-danger/30 bg-danger/5 px-4 py-2 text-sm text-danger"
+          >
+            <span className="min-w-0 truncate">请求失败（{chat.error}）</span>
+            {/* 文案对齐真实行为：后端在流开始前已落库 user 行，此处是「重新提出同一问题」
+                （会新增一条 user 行），不是幂等重发——所以不叫「重试」。 */}
+            <Button variant="outline" size="sm" onClick={chat.retry}>
+              重新提问
+            </Button>
+          </div>
+        )}
+        <div className="pb-4">
+          <Composer onSend={chat.send} disabled={chat.isStreaming} />
         </div>
-      )}
-      <div className="pb-4">
-        <Composer onSend={chat.send} disabled={chat.isStreaming} />
       </div>
     </div>
   );

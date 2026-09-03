@@ -47,13 +47,14 @@ describe("mergeVisibleMessages", () => {
     expect(mergeVisibleMessages(messages, null)).toEqual(messages);
   });
 
-  it("失效重取落地窗口：尾部同内容 user 行被乐观行替换，不重复显示", () => {
+  it("失效重取落地窗口：服务端已有同内容 user 行时原样返回，不重复显示也不换 id", () => {
     const serverUser = message("srv-1", "user", "最近血糖如何？");
     const assistant = message("srv-2", "assistant", "答");
     const merged = mergeVisibleMessages([serverUser, assistant], pending);
 
     expect(merged).toHaveLength(2);
-    expect(merged[0].id).toBe("optimistic-1");
+    // 保留服务端行的 id：换成 optimistic-1 会让同内容气泡卸载重挂（问题"又闪一下"）
+    expect(merged[0].id).toBe("srv-1");
     expect(merged[1].id).toBe(assistant.id);
   });
 
@@ -87,22 +88,67 @@ describe("MessageList", () => {
     expect(screen.getByText("回答")).toBeTruthy();
   });
 
+  it("滚动容器整宽、可读宽度落在内层居中列（滚动条因此贴视口右缘）", () => {
+    const { container } = render(<MessageList messages={[message("a", "user", "问题")]} />);
+    const scroller = container.firstElementChild as HTMLElement;
+
+    // 外层只负责滚动，绝不能限宽——限了滚动条就会跟着列被推到中间
+    expect(scroller.className).toContain("overflow-y-auto");
+    expect(scroller.className).not.toContain("max-w-");
+
+    // 内层才是那条 max-w-3xl 居中列
+    const column = scroller.firstElementChild as HTMLElement;
+    expect(column.className).toContain("mx-auto");
+    expect(column.className).toContain("max-w-3xl");
+    expect(column.textContent).toContain("问题");
+  });
+
   it("流式草稿渲染为 assistant 气泡", () => {
     render(<MessageList messages={[]} draft="部分回答" isStreaming />);
 
     expect(screen.getByText("部分回答")).toBeTruthy();
   });
 
-  it("空草稿时显示思考中占位", () => {
+  it("空草稿时显示「正在思考」+ 三个会动的小点（文案本身不动）", () => {
     render(<MessageList messages={[]} draft="" isStreaming />);
 
-    expect(screen.getByText(/正在思考/)).toBeTruthy();
+    const label = screen.getByText(/正在思考/);
+    expect(label.textContent).toBe("正在思考");
+    // 动效只在点上：文案容器自己不能带动画类
+    expect(label.className).not.toContain("animate-");
+
+    const dots = screen.getAllByTestId("thinking-dot");
+    expect(dots).toHaveLength(3);
+    expect(dots.every((dot) => dot.className.includes("animate-bounce"))).toBe(true);
+    // 三点必须错开延迟，否则是齐动、看不出"依次起落"
+    expect(dots.map((dot) => dot.style.animationDelay)).toEqual(["0ms", "160ms", "320ms"]);
   });
 
   it("非流式状态不渲染草稿", () => {
     render(<MessageList messages={[]} draft={null} isStreaming={false} />);
 
     expect(screen.queryByText(/正在思考/)).toBeNull();
+  });
+
+  it("服务端 assistant 行落地后立刻停渲本地草稿，绝不出现两份回答", () => {
+    // 重取已落地（末尾是 assistant 行），但 pendingTurn 还没清 ⇒ draft 仍传进来
+    render(
+      <MessageList
+        messages={[message("a", "user", "问题"), message("b", "assistant", "完整回答")]}
+        draft="完整回答"
+        isStreaming
+      />
+    );
+
+    expect(screen.getAllByText("完整回答")).toHaveLength(1);
+    // 这段窗口里也不该退回思考中占位
+    expect(screen.queryByTestId("thinking-dot")).toBeNull();
+  });
+
+  it("流结束到重取落地之间（isStreaming 已 false）草稿仍在，回答不会整段消失", () => {
+    render(<MessageList messages={[message("a", "user", "问题")]} draft="部分回答" isStreaming={false} />);
+
+    expect(screen.getByText("部分回答")).toBeTruthy();
   });
 
   it("点击引用卡打开原件抽屉（抽屉查询以传入的 memberId 为唯一来源）", async () => {

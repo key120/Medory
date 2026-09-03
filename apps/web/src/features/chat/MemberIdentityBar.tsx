@@ -34,12 +34,17 @@ export function MemberIdentityBar({ member }: { member: MemberDetail }) {
     .join(" · ");
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-card bg-card px-4 py-3 shadow-soft">
-      <div className="flex min-w-0 items-baseline gap-2">
-        <span className="truncate text-base font-semibold text-ink">{member.name}</span>
-        {meta && <span className="shrink-0 text-xs text-ink-soft">{meta}</span>}
+    // 不再是一张卡：与页面同底 + 无阴影 + 无圆角，只靠底边一条分割线与消息区分开。
+    // 分割线画在整宽的外层上（而不是内层的居中列上），所以它一直延伸到视口右缘，
+    // 与下面同样整宽的滚动区对齐；内层再收成与消息、输入框同一条 max-w-3xl 居中列。
+    <div className="border-b border-black/10 bg-canvas">
+      <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3 sm:px-6">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <span className="truncate text-base font-semibold text-ink">{member.name}</span>
+          {meta && <span className="shrink-0 text-xs text-ink-soft">{meta}</span>}
+        </div>
+        <span className="text-xs text-ink-soft">本会话仅参考该成员资料</span>
       </div>
-      <span className="text-xs text-ink-soft">本会话仅参考该成员资料</span>
     </div>
   );
 }

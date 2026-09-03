@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { Citation, DocumentDetail } from "@medory/shared";
-import { CitationPreviewDrawer, citationWindow } from "./CitationPreviewDrawer";
+import { CitationPreviewDrawer, citationWindows } from "./CitationPreviewDrawer";
 import { useDocument } from "@/features/documents/useDocuments";
 
 vi.mock("@/features/documents/useDocuments", async (importOriginal) => {
@@ -62,30 +62,97 @@ function mockDocument(overrides: Record<string, unknown>) {
   } as never);
 }
 
-describe("citationWindow（有界偏移窗口，fail closed）", () => {
-  it("有效偏移：返回前后各留上下文的窗口，marked 恰为引文范围", () => {
-    const win = citationWindow(CONTENT_MD, citation, 10);
+describe("citationWindows（多引用有界窗口，fail closed）", () => {
+  it("单条有效偏移：marked 段恰为引文，前后各留上下文", () => {
+    const { windows, unlocatable } = citationWindows(CONTENT_MD, [citation], 10);
 
-    expect(win).not.toBeNull();
-    expect(win!.marked).toBe(QUOTE);
-    expect(win!.before.length).toBe(10);
-    expect(win!.after.length).toBe(10);
-    expect(win!.startEllipsis).toBe(true);
-    expect(win!.endEllipsis).toBe(true);
+    expect(unlocatable).toEqual([]);
+    expect(windows).toHaveLength(1);
+    const { segments, startEllipsis, endEllipsis } = windows[0];
+    expect(segments.filter((s) => s.marked).map((s) => s.text)).toEqual([QUOTE]);
+    expect(segments[0].text.length).toBe(10);
+    expect(segments[segments.length - 1].text.length).toBe(10);
+    expect(startEllipsis).toBe(true);
+    expect(endEllipsis).toBe(true);
   });
 
-  it("偏移为 null 时返回 null", () => {
-    expect(citationWindow(CONTENT_MD, { ...citation, char_start: null, char_end: null })).toBeNull();
+  it("偏移缺失/倒置/越界、以及无正文：一律进 unlocatable 且不产出窗口", () => {
+    const cases: Citation[] = [
+      { ...citation, char_start: null, char_end: null },
+      { ...citation, char_end: char_start },
+      { ...citation, char_end: CONTENT_MD.length + 5 },
+      { ...citation, char_start: -1 },
+    ];
+    for (const bad of cases) {
+      const result = citationWindows(CONTENT_MD, [bad]);
+      expect(result.windows).toEqual([]);
+      expect(result.unlocatable).toEqual([bad]);
+    }
+
+    const noContent = citationWindows(null, [citation]);
+    expect(noContent.windows).toEqual([]);
+    expect(noContent.unlocatable).toEqual([citation]);
   });
 
-  it("偏移倒置（char_end <= char_start）或越界时返回 null", () => {
-    expect(citationWindow(CONTENT_MD, { ...citation, char_end: char_start })).toBeNull();
-    expect(citationWindow(CONTENT_MD, { ...citation, char_end: CONTENT_MD.length + 5 })).toBeNull();
-    expect(citationWindow(CONTENT_MD, { ...citation, char_start: -1 })).toBeNull();
+  it("有效与无效混在一起：有效的出窗口，无效的单独退回", () => {
+    const bad = { ...citation, chunk_id: "doc-1:9", char_start: null, char_end: null };
+    const { windows, unlocatable } = citationWindows(CONTENT_MD, [citation, bad], 10);
+
+    expect(windows).toHaveLength(1);
+    expect(unlocatable).toEqual([bad]);
   });
 
-  it("content_md 缺失时返回 null（无文本可定位）", () => {
-    expect(citationWindow(null as unknown as string, citation)).toBeNull();
+  it("上下文相接的两处引用合并成一个窗口里的两处高亮，不重复贴上下文", () => {
+    const secondText = "建议规律复查";
+    const secondStart = CONTENT_MD.indexOf(secondText);
+    const second: Citation = {
+      ...citation,
+      chunk_id: "doc-1:9",
+      char_start: secondStart,
+      char_end: secondStart + secondText.length,
+      quote: secondText,
+    };
+
+    const { windows } = citationWindows(CONTENT_MD, [citation, second], 10);
+
+    expect(windows).toHaveLength(1);
+    expect(windows[0].segments.filter((s) => s.marked).map((s) => s.text)).toEqual([QUOTE, secondText]);
+    // 窗口文字是原文的一段连续切片：合并后没有把同一段上下文贴两遍
+    const joined = windows[0].segments.map((s) => s.text).join("");
+    expect(CONTENT_MD).toContain(joined);
+    expect(joined.split(QUOTE)).toHaveLength(2);
+  });
+
+  it("相距很远的两处各自成窗，且与传入顺序无关", () => {
+    const content = `${"A".repeat(3)}${"-".repeat(300)}${"B".repeat(3)}`;
+    const first: Citation = { ...citation, chunk_id: "c1", char_start: 0, char_end: 3, quote: "AAA" };
+    const far: Citation = { ...citation, chunk_id: "c2", char_start: 303, char_end: 306, quote: "BBB" };
+
+    const { windows } = citationWindows(content, [far, first], 10);
+
+    expect(windows).toHaveLength(2);
+    expect(windows[0].segments.filter((s) => s.marked).map((s) => s.text)).toEqual(["AAA"]);
+    expect(windows[1].segments.filter((s) => s.marked).map((s) => s.text)).toEqual(["BBB"]);
+    expect(windows[0].startEllipsis).toBe(false);
+    expect(windows[1].endEllipsis).toBe(false);
+  });
+
+  it("范围自身重叠时只标一次，绝不重复输出同一段文字", () => {
+    const content = "0123456789";
+    const a: Citation = { ...citation, chunk_id: "c1", char_start: 0, char_end: 5, quote: "01234" };
+    const b: Citation = { ...citation, chunk_id: "c2", char_start: 3, char_end: 8, quote: "34567" };
+
+    const { windows } = citationWindows(content, [a, b], 2);
+
+    expect(windows).toHaveLength(1);
+    const segments = windows[0].segments;
+    expect(segments.map((s) => s.text).join("")).toBe(content);
+    expect(
+      segments
+        .filter((s) => s.marked)
+        .map((s) => s.text)
+        .join("")
+    ).toBe("01234567");
   });
 });
 
@@ -95,7 +162,7 @@ describe("CitationPreviewDrawer", () => {
   });
 
   it("抽屉标题为引用文档名，原件走成员作用域 file 路径", async () => {
-    render(<CitationPreviewDrawer memberId="member-1" citation={citation} open onOpenChange={vi.fn()} />);
+    render(<CitationPreviewDrawer memberId="member-1" citations={[citation]} open onOpenChange={vi.fn()} />);
 
     expect(await screen.findByText("化验单.jpg")).toBeTruthy();
     const img = screen.getByRole("img", { name: /原件/ });
@@ -105,7 +172,7 @@ describe("CitationPreviewDrawer", () => {
   });
 
   it("有效偏移：mark 高亮引用范围并带上下文，不出空高亮", async () => {
-    render(<CitationPreviewDrawer memberId="member-1" citation={citation} open onOpenChange={vi.fn()} />);
+    render(<CitationPreviewDrawer memberId="member-1" citations={[citation]} open onOpenChange={vi.fn()} />);
 
     const mark = await screen.findByTestId("citation-highlight");
     expect(mark.textContent).toBe(QUOTE);
@@ -118,7 +185,7 @@ describe("CitationPreviewDrawer", () => {
     render(
       <CitationPreviewDrawer
         memberId="member-1"
-        citation={{ ...citation, char_start: null, char_end: null }}
+        citations={[{ ...citation, char_start: null, char_end: null }]}
         open
         onOpenChange={vi.fn()}
       />
@@ -131,7 +198,7 @@ describe("CitationPreviewDrawer", () => {
 
   it("偏移越界（文档已更新等）：同样降级为引文 + 提示，不出空 mark", async () => {
     mockDocument({ data: detail({ content_md: "比引文快照短得多的新正文" }) });
-    render(<CitationPreviewDrawer memberId="member-1" citation={citation} open onOpenChange={vi.fn()} />);
+    render(<CitationPreviewDrawer memberId="member-1" citations={[citation]} open onOpenChange={vi.fn()} />);
 
     expect(await screen.findByText("无法定位原文片段")).toBeTruthy();
     expect(screen.getByTestId("citation-quote-fallback").textContent).toContain(QUOTE);
@@ -140,7 +207,7 @@ describe("CitationPreviewDrawer", () => {
 
   it("原件不可用（404）：显示「原件暂不可用」，引文仍可读，不白屏不出错", async () => {
     mockDocument({ data: undefined, isError: true });
-    render(<CitationPreviewDrawer memberId="member-1" citation={citation} open onOpenChange={vi.fn()} />);
+    render(<CitationPreviewDrawer memberId="member-1" citations={[citation]} open onOpenChange={vi.fn()} />);
 
     expect(await screen.findByText(/原件暂不可用/)).toBeTruthy();
     // 引文来自检索快照，不依赖详情行
@@ -151,9 +218,52 @@ describe("CitationPreviewDrawer", () => {
 
   it("原件加载中显示过渡态而不是空白抽屉", async () => {
     mockDocument({ data: undefined, isLoading: true });
-    render(<CitationPreviewDrawer memberId="member-1" citation={citation} open onOpenChange={vi.fn()} />);
+    render(<CitationPreviewDrawer memberId="member-1" citations={[citation]} open onOpenChange={vi.fn()} />);
 
     expect(await screen.findByText(/加载原件/)).toBeTruthy();
     expect(screen.getByTestId("citation-quote-fallback").textContent).toContain(QUOTE);
+  });
+
+  it("同一份资料被引用多处：一次打开、逐处标注，原件只加载一次", async () => {
+    const secondText = "建议规律复查";
+    const secondStart = CONTENT_MD.indexOf(secondText);
+    const second: Citation = {
+      ...citation,
+      chunk_id: "doc-1:9",
+      char_start: secondStart,
+      char_end: secondStart + secondText.length,
+      quote: secondText,
+    };
+
+    render(
+      <CitationPreviewDrawer
+        memberId="member-1"
+        citations={[citation, second]}
+        open
+        onOpenChange={vi.fn()}
+      />
+    );
+
+    const marks = await screen.findAllByTestId("citation-highlight");
+    expect(marks.map((mark) => mark.textContent)).toEqual([QUOTE, secondText]);
+    expect(screen.getByText(/本轮引用 2 处/)).toBeTruthy();
+    // 两处引用属于同一份资料 ⇒ 只有一份原件、一次详情查询
+    expect(screen.getAllByRole("img", { name: /原件/ })).toHaveLength(1);
+    expect(vi.mocked(useDocument)).toHaveBeenCalledWith("member-1", "doc-1");
+  });
+
+  it("多处引用里只有一处偏移失效：有效的照常高亮，失效的单独退回引文", async () => {
+    render(
+      <CitationPreviewDrawer
+        memberId="member-1"
+        citations={[citation, { ...citation, chunk_id: "doc-1:9", char_start: null, char_end: null }]}
+        open
+        onOpenChange={vi.fn()}
+      />
+    );
+
+    expect((await screen.findAllByTestId("citation-highlight")).map((m) => m.textContent)).toEqual([QUOTE]);
+    expect(screen.getByTestId("citation-quote-fallback").textContent).toContain(QUOTE);
+    expect(screen.getByText("无法定位原文片段")).toBeTruthy();
   });
 });

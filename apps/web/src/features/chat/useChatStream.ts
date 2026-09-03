@@ -124,10 +124,19 @@ export function useChatStream(memberId: string | undefined, conversationId: stri
 
       if (superseded()) return;
       controllerRef.current = null;
-      setIsStreaming(false);
+      // 先等失效重取落地，再一次性清掉本轮的本地状态。
+      // 次序很关键：过去是「先 setIsStreaming(false) → 再 await finalize()」，
+      // 于是重取在途的那几百毫秒里草稿已停渲、服务端 assistant 行又还没到，
+      // 回答整段消失、只剩用户的问题停在底部——用户看到的就是"问题又闪现一下、
+      // 页面内容位移"。现在这段窗口里 isStreaming 仍为 true，草稿继续显示，
+      // 真值落地时由 MessageList 按「末尾已是 assistant 行」结构性地停渲草稿。
       await finalize();
-      // finalize 期间可能已有新一轮 send（controllerRef 非 null），绝不清掉新轮的乐观消息
-      if (controllerRef.current === null) setPendingTurn(null);
+      // finalize 期间可能已有新一轮 send（controllerRef 非 null），绝不清掉新轮的状态。
+      // 两个 set 放在同一个同步块里，React 批成一次渲染，不留中间态。
+      if (controllerRef.current === null) {
+        setIsStreaming(false);
+        setPendingTurn(null);
+      }
     },
     [memberId, conversationId, qc]
   );

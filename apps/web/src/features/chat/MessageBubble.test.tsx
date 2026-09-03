@@ -44,7 +44,8 @@ describe("MessageBubble", () => {
 
     expect(screen.getByTestId("citation-card")).toBeTruthy();
     expect(screen.getByText("化验单.pdf")).toBeTruthy();
-    expect(screen.getByText(/空腹血糖 6\.1/)).toBeTruthy();
+    // 引用卡只给文件名 + 就诊日期，原文摘录留给预览抽屉
+    expect(screen.queryByText(/空腹血糖/)).toBeNull();
     // 隐藏占位不复存在
     expect(document.querySelector('[data-testid="citation-slot"]')).toBeNull();
   });
@@ -56,13 +57,27 @@ describe("MessageBubble", () => {
     expect(screen.queryByTestId("citation-slot")).toBeNull();
   });
 
-  it("user 与 assistant 气泡位置/配色区分", () => {
+  it("user 与 assistant 气泡位置/配色区分：提问浅绿大圆角，回答整宽无卡片", () => {
     const user = render(<MessageBubble role="user" content="问" />).container.firstElementChild
       ?.firstElementChild as HTMLElement;
     const assistant = render(<MessageBubble role="assistant" content="答" />).container.firstElementChild
       ?.firstElementChild as HTMLElement;
 
-    expect(user.className).toContain("bg-accent");
-    expect(assistant.className).toContain("bg-card");
+    // 提问：浅绿底 + 深色字（浅底上不能留白字）+ 大圆角 + 限宽，且不带阴影
+    expect(user.className).toContain("bg-green-light");
+    expect(user.className).toContain("text-ink");
+    expect(user.className).toContain("rounded-3xl");
+    expect(user.className).toContain("max-w-[85%]");
+    expect(user.className).not.toContain("shadow-");
+
+    // 回答：与页面同底（视觉上没有卡片）+ 整宽 + 无阴影，且不再限宽
+    expect(assistant.className).toContain("bg-canvas");
+    expect(assistant.className).toContain("w-full");
+    expect(assistant.className).not.toContain("shadow-");
+    expect(assistant.className).not.toContain("max-w-");
+
+    // 两侧正文字号统一 16px
+    expect(user.className).toContain("text-base");
+    expect(assistant.className).toContain("text-base");
   });
 });
