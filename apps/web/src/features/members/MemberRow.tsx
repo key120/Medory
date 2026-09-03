@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, useMatch } from "react-router-dom";
 import { ChevronDown, ChevronRight, FolderHeart, User } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
@@ -23,22 +23,29 @@ export function MemberRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const hasDocuments = member.document_count > 0;
   const hasConversations = member.conversation_count > 0;
-  // 已在该成员的资料/会话深路由上时默认展开，让用户看清自己在哪
   const onDocumentsRoute = useMatch(`/members/${member.id}/documents`) !== null;
   const onConversationsRoute = useMatch(`/members/${member.id}/conversations/*`) !== null;
-  const [expanded, setExpanded] = useState(onDocumentsRoute || onConversationsRoute);
-  const showChildren =
-    (hasDocuments || hasConversations) && (expanded || onDocumentsRoute || onConversationsRoute);
-  // 会话列表按需取：只在「咨询会话」节点可见且确有会话时才请求，
+  const onDeepRoute = onDocumentsRoute || onConversationsRoute;
+  const [expanded, setExpanded] = useState(onDeepRoute);
+  // 走进该成员的资料/会话深路由时自动展开，让用户看清自己在哪。
+  // 这必须是「一次性推一把」而不是把深路由并进 showChildren 的条件：并进去
+  // 会让当前正打开着会话的那个成员**永远折不起来**（点箭头把 expanded 置 false，
+  // 但 onDeepRoute 仍为 true，showChildren 恒真，表现为箭头点了没反应）。
+  // 依赖是布尔量，同成员内切换会话不会重跑，所以手动折叠后不会被强行掀开。
+  useEffect(() => {
+    if (onDeepRoute) setExpanded(true);
+  }, [onDeepRoute]);
+  const showChildren = (hasDocuments || hasConversations) && expanded;
+  // 会话列表按需取：只在二级目录可见且确有会话时才请求，
   // 折叠树里几十个成员行也不会各自发一遍会话列表请求。
   const { data: conversations = [] } = useConversations(member.id, {
     enabled: showChildren && hasConversations,
   });
   // 选中态只标「当前真正打开的那一项」：站在成员详情页时高亮成员行，站在
   // 资料/会话子路由上时只高亮那个子项、成员行恢复普通样式。否则父子会同时
-  // 高亮，看不出到底选中了哪一层。右侧「…」按钮的常显仍跟 active（那是操作
-  // 可达性，不是选中态）。
-  const highlightSelf = active && !onDocumentsRoute && !onConversationsRoute;
+  // 高亮，看不出到底选中了哪一层。右侧「…」按钮的常显也跟着它——选中会话时
+  // 父成员行不该有任何「被选中」的痕迹（hover 仍能唤出该按钮）。
+  const highlightSelf = active && !onDeepRoute;
 
   return (
     <div>
@@ -47,9 +54,7 @@ export function MemberRow({
           <button
             type="button"
             onClick={() => setExpanded((value) => !value)}
-            aria-label={`${
-              expanded || onDocumentsRoute || onConversationsRoute ? "收起" : "展开"
-            } ${member.name} 的二级目录`}
+            aria-label={`${showChildren ? "收起" : "展开"} ${member.name} 的二级目录`}
             aria-expanded={showChildren}
             className="ml-1 flex h-6 w-5 shrink-0 items-center justify-center rounded text-ink-soft transition-colors hover:text-ink"
           >
@@ -82,7 +87,7 @@ export function MemberRow({
         <div
           className={cn(
             "absolute right-2 flex items-center transition-opacity",
-            active || menuOpen
+            highlightSelf || menuOpen
               ? "opacity-100"
               : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
           )}
@@ -93,7 +98,7 @@ export function MemberRow({
             onDelete={onDelete}
             onOpenChange={setMenuOpen}
             className={cn(
-              active || menuOpen
+              highlightSelf || menuOpen
                 ? "opacity-100"
                 : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
             )}
@@ -107,7 +112,8 @@ export function MemberRow({
           onClick={onNavigate}
           className={({ isActive }) =>
             cn(
-              "ml-7 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
+              // py-2 与成员行同高（36px）：二级项过去是 py-1.5 的 32px，比父级矮一档
+              "ml-7 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
               isActive && "bg-black/5 text-ink hover:bg-black/[0.08]"
             )
           }

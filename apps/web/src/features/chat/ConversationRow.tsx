@@ -104,7 +104,7 @@ export function ConversationRow({ memberId, conversation, onNavigate }: Conversa
 
   if (editing) {
     return (
-      <div className="ml-7 flex items-center gap-2 px-2 py-1.5">
+      <div className="ml-7 flex items-center gap-2 px-2 py-2">
         <span className="h-4 w-4 shrink-0" aria-hidden />
         <input
           ref={inputRef}
@@ -139,7 +139,8 @@ export function ConversationRow({ memberId, conversation, onNavigate }: Conversa
             // Radix 的 asChild/Slot 会把 child 的 className 与自己的做字符串拼接，
             // 函数会被 toString() 成源码，整行样式当场失效。选中态因此改由 useMatch 判定。
             className={cn(
-              "ml-7 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 pr-9 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
+              // py-2 与成员行/健康资料同高（36px），二级项不再比父级矮一档
+              "ml-7 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
               isActive && "bg-black/5 text-ink hover:bg-black/[0.08]"
             )}
           >

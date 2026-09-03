@@ -221,6 +221,43 @@ describe("MemberRow 会话二级项", () => {
     );
   }
 
+  it("站在会话深路由上时箭头仍能真正折叠（回归：曾经点了没反应）", async () => {
+    const user = userEvent.setup();
+    // 深路由 ⇒ 默认展开
+    renderOne(withConv, "/members/member-a/conversations/conv-a");
+    expect(await screen.findByRole("link", { name: "血糖咨询" })).toBeTruthy();
+
+    const toggle = screen.getByRole("button", { name: "收起 妈妈 的二级目录" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await user.click(toggle);
+
+    // 曾经的缺陷：showChildren 把深路由并进条件 ⇒ expanded 置 false 也折不动，
+    // 当前正打开着会话的那个成员永远收不起来。
+    expect(screen.queryByRole("link", { name: "血糖咨询" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "展开 妈妈 的二级目录" }).getAttribute("aria-expanded")
+    ).toBe("false");
+  });
+
+  it("选中会话时父成员行不常显「…」按钮（hover 才出现）", () => {
+    renderOne(withConv, "/members/member-a/conversations/conv-a");
+
+    const manage = screen.getByRole("button", { name: "管理 妈妈" });
+    const classes = manage.className.split(" ");
+    // 非选中态：默认透明，只靠 group-hover / focus-within 唤出
+    expect(classes).toContain("opacity-0");
+    expect(classes).toContain("group-hover:opacity-100");
+    expect(classes).not.toContain("opacity-100");
+  });
+
+  it("站在成员详情页时「…」按钮常显", () => {
+    renderOne(withConv, "/members/member-a");
+
+    const classes = screen.getByRole("button", { name: "管理 妈妈" }).className.split(" ");
+    expect(classes).toContain("opacity-100");
+    expect(classes).not.toContain("opacity-0");
+  });
+
   it("conversation_count 为 0 时不渲染任何会话项", () => {
     renderOne(members[0]);
 

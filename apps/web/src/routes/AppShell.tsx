@@ -159,12 +159,13 @@ export function AppShell() {
 
           {!collapsed && (
             <>
-              {/* 这一块只剩「新建档案」：搜索已上移到 header 的图标位 */}
+              {/* 这一块只剩「新建档案」：搜索已上移到 header 的图标位。
+                  justify-center：图标与文案作为一组在按钮里居中，不再靠左贴边。 */}
               <div className="px-3 pb-2">
                 <button
                   type="button"
                   onClick={() => setCreateOpen(true)}
-                  className="flex w-full items-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm text-white transition-colors hover:bg-brand"
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm text-white transition-colors hover:bg-brand"
                 >
                   <Plus className="h-4 w-4" /> 新建档案
                 </button>
@@ -185,36 +186,51 @@ export function AppShell() {
             </>
           )}
 
-          {!collapsed && (
-            <div className="shrink-0 border-t border-black/10 px-3 py-3">
-              {/* 头像 + 完整 email 整行即菜单触发器；退出登录收进菜单，
-                  避免一条高频误触的按钮长期贴在侧栏底部。 */}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label="账户菜单"
-                    className="flex w-full items-center gap-2 rounded-lg px-1 py-1 text-left outline-none transition-colors hover:bg-black/5 focus-visible:bg-black/5"
+          {/* 底部账户区两态都在：收起时只留头像（点开同一个菜单），否则侧栏一收起
+              就没有退出登录的入口，必须先展开才能退出。 */}
+          <div
+            className={cn(
+              "shrink-0 border-t border-black/10 py-3",
+              collapsed ? "flex justify-center px-2" : "px-3",
+            )}
+          >
+            {/* 头像 + 完整 email 整行即菜单触发器；退出登录收进菜单，
+                避免一条高频误触的按钮长期贴在侧栏底部。 */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="账户菜单"
+                  className={cn(
+                    "flex items-center gap-2 rounded-lg text-left outline-none transition-colors hover:bg-black/5 focus-visible:bg-black/5",
+                    collapsed ? "p-1" : "w-full px-1 py-1",
+                  )}
+                >
+                  <span
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand text-sm font-semibold text-white"
+                    aria-hidden
                   >
-                    <span
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand text-sm font-semibold text-white"
-                      aria-hidden
-                    >
-                      {avatarInitial}
-                    </span>
+                    {avatarInitial}
+                  </span>
+                  {!collapsed && (
                     <span className="min-w-0 flex-1 truncate text-sm text-ink-soft">
                       {me?.user.email}
                     </span>
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-52">
-                  <DropdownMenuItem onSelect={() => logout.mutate()}>
-                    <LogOut className="h-4 w-4" /> 退出登录
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          )}
+                  )}
+                </button>
+              </DropdownMenuTrigger>
+              {/* 收起态菜单朝右弹（侧栏只有 56px 宽，向下会贴着屏幕边） */}
+              <DropdownMenuContent
+                align={collapsed ? "end" : "start"}
+                side={collapsed ? "right" : "bottom"}
+                className="w-52"
+              >
+                <DropdownMenuItem onSelect={() => logout.mutate()}>
+                  <LogOut className="h-4 w-4" /> 退出登录
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </aside>
 
         {/* 右栏：内容区，自己持有唯一的纵向滚动条 */}
