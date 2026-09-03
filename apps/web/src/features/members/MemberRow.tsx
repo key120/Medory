@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, useMatch } from "react-router-dom";
 import { ChevronDown, ChevronRight, FolderHeart, User } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
@@ -46,6 +46,15 @@ export function MemberRow({
   // 高亮，看不出到底选中了哪一层。右侧「…」按钮的常显也跟着它——选中会话时
   // 父成员行不该有任何「被选中」的痕迹（hover 仍能唤出该按钮）。
   const highlightSelf = active && !onDeepRoute;
+  // inert 不是 React 18 认识的 prop，只能经 ref 设置：折叠中的子树高度为 0，
+  // 若不挡住焦点，Tab 会停在一个完全看不见的链接上。
+  const subtreeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = subtreeRef.current;
+    if (!el) return;
+    if (showChildren) el.removeAttribute("inert");
+    else el.setAttribute("inert", "");
+  }, [showChildren]);
 
   return (
     <div>
@@ -111,37 +120,55 @@ export function MemberRow({
         </div>
       </div>
 
-      {showChildren && hasDocuments && (
-        <NavLink
-          to={`/members/${member.id}/documents`}
-          onClick={onNavigate}
-          className={({ isActive }) =>
-            cn(
-              // py-2 与成员行同高（36px）：二级项过去是 py-1.5 的 32px，比父级矮一档
-              "ml-7 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
-              isActive && "bg-black/5 text-ink hover:bg-black/[0.08]"
-            )
-          }
+      {/* 二级目录的高度过渡：grid-template-rows 0fr↔1fr 是唯一不需要预先知道内容
+          高度、又能纯 CSS 双向过渡的写法（max-height 要拍一个上限，内容超了会被裁；
+          animate-in 只能做单向，收起时元素立即卸载）。子树因此常驻 DOM，两件事必须
+          跟上：aria-hidden 把它从可访问性树里摘掉（Testing Library 的 byRole 默认也
+          跟随这一点），inert 挡住 Tab 焦点落进一个高度为 0 的区域——inert 在 React 18
+          里不是合法 prop，只能经 ref 设置。 */}
+      {(hasDocuments || hasConversations) && (
+        <div
+          className={cn(
+            "grid transition-[grid-template-rows] duration-200 ease-out",
+            showChildren ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
+          )}
         >
-          <FolderHeart className="h-4 w-4 shrink-0" aria-hidden />
-          <span className="truncate">健康资料</span>
-          <span className="ml-auto tabular-nums text-xs text-black/40">{member.document_count}</span>
-        </NavLink>
-      )}
+          <div ref={subtreeRef} className="overflow-hidden" aria-hidden={!showChildren}>
+            {hasDocuments && (
+              <NavLink
+                to={`/members/${member.id}/documents`}
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  cn(
+                    // py-2 与成员行同高（36px）：二级项过去是 py-1.5 的 32px，比父级矮一档
+                    "ml-7 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
+                    isActive && "bg-black/5 text-ink hover:bg-black/[0.08]"
+                  )
+                }
+              >
+                <FolderHeart className="h-4 w-4 shrink-0" aria-hidden />
+                <span className="truncate">健康资料</span>
+                <span className="ml-auto tabular-nums text-xs text-black/40">
+                  {member.document_count}
+                </span>
+              </NavLink>
+            )}
 
-      {/* 会话没有分组标题也没有索引页：每个会话直接作为二级项列在「健康资料」
-          旁边（同 ml-7、文字左边缘对齐），少一层纯装饰的目录。会话自身不带图标，
-          重命名/删除与截断气泡都收在 ConversationRow 里。 */}
-      {showChildren &&
-        hasConversations &&
-        conversations.map((conv) => (
-          <ConversationRow
-            key={conv.id}
-            memberId={member.id}
-            conversation={conv}
-            onNavigate={onNavigate}
-          />
-        ))}
+            {/* 会话没有分组标题也没有索引页：每个会话直接作为二级项列在「健康资料」
+                旁边（同 ml-7、文字左边缘对齐），少一层纯装饰的目录。会话自身不带图标，
+                重命名/删除与截断气泡都收在 ConversationRow 里。 */}
+            {hasConversations &&
+              conversations.map((conv) => (
+                <ConversationRow
+                  key={conv.id}
+                  memberId={member.id}
+                  conversation={conv}
+                  onNavigate={onNavigate}
+                />
+              ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

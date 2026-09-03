@@ -165,8 +165,10 @@ export function AppShell() {
             <>
               {/* 这一块只剩「新建档案」：搜索已上移到 header 的图标位。
                   justify-center：图标与文案作为一组在按钮里居中，不再靠左贴边。
-                  rounded-pill：与全站按钮（Button 组件、各页 CTA）同一档全圆角。 */}
-              <div className="px-3 pb-2">
+                  rounded-pill：与全站按钮（Button 组件、各页 CTA）同一档全圆角。
+                  animate-in fade-in：侧栏宽度有 200ms 过渡，而这块内容是条件渲染、
+                  会在展开的第一帧就整块蹦出来；淡入让它跟上宽度动画的节奏。 */}
+              <div className="animate-in fade-in px-3 pb-2 duration-200">
                 <button
                   type="button"
                   onClick={() => setCreateOpen(true)}
@@ -176,7 +178,7 @@ export function AppShell() {
                 </button>
               </div>
               {/* px-3 与上面的「新建档案」块同一档左右留白（12px），成员树不再比它窄一档 */}
-              <div className="min-h-0 flex-1 overflow-y-auto px-3">
+              <div className="min-h-0 flex-1 animate-in overflow-y-auto px-3 fade-in duration-200">
                 {isLoading ? (
                   <p className="px-3 py-2 text-sm text-ink-soft">加载中…</p>
                 ) : (
@@ -192,13 +194,11 @@ export function AppShell() {
           )}
 
           {/* 底部账户区两态都在：收起时只留头像（点开同一个菜单），否则侧栏一收起
-              就没有退出登录的入口，必须先展开才能退出。 */}
-          <div
-            className={cn(
-              "shrink-0 border-t border-black/10 py-3",
-              collapsed ? "flex justify-center px-2" : "px-3",
-            )}
-          >
+              就没有退出登录的入口，必须先展开才能退出。
+              px-3 两态一致、且不加 justify-center：头像左边缘因此恒为 12+4=16px，
+              侧栏宽度做 200ms 过渡的整个过程里它一动不动。居中会让位置随容器宽度
+              变化而漂移，正是「收起时头像跳一下」的来源。 */}
+          <div className="shrink-0 border-t border-black/10 px-3 py-3">
             {/* 头像 + 完整 email 整行即菜单触发器；退出登录收进菜单，
                 避免一条高频误触的按钮长期贴在侧栏底部。 */}
             <DropdownMenu>
@@ -207,8 +207,11 @@ export function AppShell() {
                   type="button"
                   aria-label="账户菜单"
                   className={cn(
-                    "flex items-center gap-2 rounded-lg text-left outline-none transition-colors hover:bg-black/5 focus-visible:bg-black/5",
-                    collapsed ? "p-1" : "w-full px-1 py-1",
+                    // p-1 两态相同，配合外层固定的 px-3 让头像位置在收起/展开过程中不动。
+                    // 收起态不给 w-full：56px 宽的侧栏里一个 w-full 按钮会把 hover 底色
+                    // 铺满整条，视觉上比头像本身重得多。
+                    "flex items-center gap-2 rounded-lg p-1 text-left outline-none transition-colors hover:bg-black/5 focus-visible:bg-black/5",
+                    !collapsed && "w-full",
                   )}
                 >
                   <span
@@ -218,7 +221,7 @@ export function AppShell() {
                     {avatarInitial}
                   </span>
                   {!collapsed && (
-                    <span className="min-w-0 flex-1 truncate text-sm text-ink-soft">
+                    <span className="min-w-0 flex-1 animate-in truncate text-sm text-ink-soft fade-in duration-200">
                       {me?.user.email}
                     </span>
                   )}

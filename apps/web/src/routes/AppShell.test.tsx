@@ -212,6 +212,26 @@ describe("AppShell member management", () => {
     expect(classes).toContain("justify-center");
   });
 
+  it("收起前后头像的水平位置不变（两态同 px-3、同 p-1、不居中）", async () => {
+    const user = userEvent.setup();
+    renderShell("/members/member-a");
+    const footer = () => document.querySelector("aside")!.lastElementChild!.className;
+    const trigger = () => screen.getByRole("button", { name: "账户菜单" }).className;
+
+    const beforeFooter = footer();
+    const beforeTrigger = trigger();
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+
+    // 外层左右内距两态相同；justify-center 会让头像在宽度过渡中随容器漂移，
+    // 正是「收起时头像跳一下」的来源，所以两态都不能有它
+    expect(beforeFooter).toContain("px-3");
+    expect(footer()).toContain("px-3");
+    expect(footer()).not.toContain("justify-center");
+    // 触发按钮的内距也必须一致，否则头像左边缘仍会差 padding 的量
+    expect(beforeTrigger).toContain("p-1");
+    expect(trigger()).toContain("p-1");
+  });
+
   it("shows expand, create, search, and member-menu icon buttons when collapsed", async () => {
     const user = userEvent.setup();
     renderShell("/members/member-a");

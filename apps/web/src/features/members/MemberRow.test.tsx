@@ -221,6 +221,27 @@ describe("MemberRow 会话二级项", () => {
     );
   }
 
+  it("二级目录用 grid 行高过渡：折叠后仍在 DOM（过渡需要内容），但从可访问性树摘除", async () => {
+    const user = userEvent.setup();
+    renderOne(withBoth, "/members/member-a/conversations/conv-a");
+
+    const docs = await screen.findByRole("link", { name: /健康资料/ });
+    const wrapper = docs.closest("div[class*='grid-rows-']");
+    expect(wrapper?.className).toContain("transition-[grid-template-rows]");
+    expect(wrapper?.className).toContain("grid-rows-[1fr]");
+
+    await user.click(screen.getByRole("button", { name: "收起 妈妈 的二级目录" }));
+
+    expect(wrapper?.className).toContain("grid-rows-[0fr]");
+    const inner = wrapper?.firstElementChild;
+    // 实体链接还在（否则没有东西可以做高度过渡）……
+    expect(inner?.querySelector("a")).toBeTruthy();
+    // ……但 aria-hidden + inert 让它既不进可访问性树、也接不到 Tab 焦点
+    expect(inner?.getAttribute("aria-hidden")).toBe("true");
+    expect(inner?.hasAttribute("inert")).toBe(true);
+    expect(screen.queryByRole("link", { name: /健康资料/ })).toBeNull();
+  });
+
   it("双击成员行等于点箭头：可展开也可折叠", async () => {
     const user = userEvent.setup();
     renderOne(withConv);
