@@ -52,8 +52,23 @@ describe("ConversationRow", () => {
 
     const link = screen.getByRole("link", { name: "血糖咨询" });
     expect(link.getAttribute("href")).toBe("/members/member-a/conversations/conv-a");
-    // 会话自身不带图标（与「健康资料」的区别），只留等宽占位
+    // 行首标记是 CSS 画的圆圈，不是图标字形——8px 尺寸下描边会糊成实心点
     expect(link.querySelectorAll("svg")).toHaveLength(0);
+  });
+
+  it("行首有一个与「健康资料」图标同格的小圆圈标记", () => {
+    renderRow();
+
+    const link = screen.getByRole("link", { name: "血糖咨询" });
+    const bullet = link.querySelector('[data-testid="conversation-bullet"]');
+    expect(bullet).not.toBeNull();
+    // 空心圆：圆角 + 描边，不填充；父格 h-4 w-4 与「健康资料」的图标等宽，
+    // 所以标题左缘仍与兄弟项对齐（去掉这一格会让整列文字左移）
+    expect(bullet!.className).toContain("rounded-full");
+    expect(bullet!.parentElement!.className).toContain("w-4");
+    // 描边跟随文字色 ⇒ 与「健康资料」的图标共享同一套未选中/选中区分。
+    // 换成固定颜色（如 border-black/30）会让圆圈在选中后毫无变化，且整体偏浅。
+    expect(bullet!.className).toContain("border-current");
   });
 
   it("菜单只提供重命名与删除两项", async () => {

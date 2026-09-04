@@ -18,7 +18,7 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // 自动增高：内容每变一次就按 scrollHeight 重量一遍。必须先置 auto 才量得到"缩回去"
-  // 的高度，否则删行时高度只会涨不会降。清空（发送后）也走这条路径回到一行高。
+  // 的高度，否则删行时高度只会涨不会降。清空（发送后）也走这条路径回到默认高度。
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -45,10 +45,10 @@ export function Composer({
   }
 
   return (
-    // min-w-0 + flex-1：窄屏下 textarea 收缩不出横向滚动条。
-    // items-center 而非 items-end：发送按钮与输入框垂直居中对齐（增高后也保持居中）。
+    // relative：发送按钮绝对定位进输入框**内部**右下角，于是输入框独占整行——
+    // 它现在的宽度正好等于过去「输入框 + 间距 + 按钮」三者相加的宽度。
     // 此处不加 border-t——顶部分割线由身份条的底边承担，输入框上方不再重复一条。
-    <div className="flex items-center gap-2 pt-3">
+    <div className="relative pt-3">
       <textarea
         ref={textareaRef}
         aria-label="输入健康问题"
@@ -58,20 +58,29 @@ export function Composer({
         rows={1}
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={handleKeyDown}
-        // min-h-11 与右侧按钮的 h-11 同高：空输入时两者严格等高（rows=1 的固有高度
-        // 比 44px 矮，靠 min-height 补齐，也兜住 scrollHeight 量不到时不塌陷）。
-        // 换行时由上面的 effect 直接改 height 顶开，只有超过 maxHeight 才出内部滚动条。
-        // 圆角取 rounded-3xl（24px）与提问气泡同档：比 rounded-pill 稳——增高到两三行后
-        // 整圆的两端会鼓成半圆，24px 在任何高度下都成立。
+        // 默认高度 56px = leading-6(24) + py-[15px]×2(30) + border(2)。这三者是一套，
+        // 改任一个都要重算：高度由自动增高的 scrollHeight 决定，min-h-14 只是量不到时的
+        // 兜底，若内边距与它对不上，首帧就会先按兜底高度画一遍再跳到实测高度。
+        // 圆角 28px = 56 / 2 ⇒ 单行时左右两端正好是完整半圆（视觉等同全圆角 pill）。
+        // 不用 rounded-full / rounded-pill(50px)：那两个的半径随高度一起长，加高到两三行
+        // 后两端会鼓成夸张的大半圆；28px 是定值，多行时仍是克制的大圆角。
+        // 28px 还让发送按钮与右端半圆**同心**（按钮四周均留 6px，圆心都在 x=宽-28、
+        // y=高-28），所以按钮嵌在圆角里四周间距一致——改圆角或按钮间距会破坏这个巧合。
+        // pr-14（56px）给按钮让位：按钮 44 + 右侧 6，再留 6 的字距，文字绝不钻到按钮下面。
+        // `block` 不是可省的样式：textarea 默认 inline-block，会在容器里带出一个行盒，
+        // 容器因此比输入框高出约 6px 的基线下沉空间——绝对定位的按钮以容器底边为基准，
+        // 于是恰好被这段空隙推到贴着输入框下边缘（实测按钮底与框底间隙从 6px 变 0）。
         style={{ maxHeight: MAX_HEIGHT }}
-        className="min-h-11 w-full min-w-0 flex-1 resize-none overflow-y-auto rounded-3xl border border-black/15 bg-card px-4 py-2 text-base text-ink placeholder:text-ink-soft focus:border-accent focus:outline-none disabled:opacity-50"
+        className="block min-h-14 w-full resize-none overflow-y-auto rounded-[28px] border border-black/15 bg-card py-[15px] pl-4 pr-14 text-base leading-6 text-ink placeholder:text-ink-soft focus:border-accent focus:outline-none disabled:opacity-50"
       />
       <button
         type="button"
         aria-label="发送"
         onClick={submit}
         disabled={disabled || !value.trim()}
-        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-all duration-200 hover:bg-accent/90 active:scale-95 disabled:pointer-events-none disabled:opacity-50"
+        // 钉在底部而不是垂直居中：输入框增高时按钮必须**原地不动**，居中会让它随高度
+        // 往上飘、鼠标得追着它跑。6px =（56 - 44）/ 2，所以单行时它看着仍是居中的。
+        className="absolute bottom-1.5 right-1.5 flex h-11 w-11 items-center justify-center rounded-full bg-accent text-white transition-all duration-200 hover:bg-accent/90 active:scale-95 disabled:pointer-events-none disabled:opacity-50"
       >
         <Send className="h-4 w-4" aria-hidden />
       </button>

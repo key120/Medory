@@ -32,9 +32,27 @@ function stopNavigation(event: { stopPropagation(): void }) {
 }
 
 /**
- * 侧栏里的单个会话项。与「健康资料」同层：ml-7 + 一个与图标等宽的透明占位，
- * 让没有图标的会话标题仍与带图标的兄弟项文字左对齐（同 MemberRow 里无子目录
- * 成员行的占位思路）。
+ * 会话行的小圆圈标记：占据与「健康资料」图标等宽的那一格，让会话在树里有自己的
+ * 视觉锚点（这里此前是个纯透明占位）。**刻意用 CSS 画而非 lucide 图标**——8px 尺寸下
+ * 图标字形的 2px 描边会糊成一个实心点，而且「会话链接里不出现 svg」是既有断言。
+ * 描边取 `border-current` 跟随文字色，于是和「健康资料」的 FolderHeart 拿到同一套
+ * 未选中/选中区分（`text-ink-soft` → `text-ink`）——那个图标也没有自己的颜色类。
+ * 别改回固定颜色（曾用 `border-black/30`，实测在浅色侧栏上偏灰、且选中后没有变化）。
+ */
+function ConversationBullet() {
+  return (
+    <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden>
+      <span
+        data-testid="conversation-bullet"
+        className="h-2 w-2 rounded-full border border-current"
+      />
+    </span>
+  );
+}
+
+/**
+ * 侧栏里的单个会话项。与「健康资料」同层：ml-7 + 一个与图标等宽的小圆圈标记，
+ * 让会话标题与带图标的兄弟项文字左对齐（同 MemberRow 里无子目录成员行的占位思路）。
  *
  * 重命名走行内编辑：Enter 或失焦保存，Escape 放弃。删除带确认对话框——会话行
  * 一删，它的全部消息会被 0004 的 ON DELETE CASCADE 一起清掉，不可撤销。
@@ -104,8 +122,10 @@ export function ConversationRow({ memberId, conversation, onNavigate }: Conversa
 
   if (editing) {
     return (
-      <div className="ml-7 flex items-center gap-2 px-2 py-2">
-        <span className="h-4 w-4 shrink-0" aria-hidden />
+      // 编辑态没有 NavLink 的颜色类，显式给 text-ink：正在改名的会话必然是用户
+      // 当前操作的那个，圆圈（border-current）应当拿到与选中态相同的深度。
+      <div className="ml-7 flex items-center gap-2 px-2 py-2 text-ink">
+        <ConversationBullet />
         <input
           ref={inputRef}
           value={draft}
@@ -144,8 +164,8 @@ export function ConversationRow({ memberId, conversation, onNavigate }: Conversa
               isActive && "bg-black/5 text-ink hover:bg-black/[0.08]"
             )}
           >
-            {/* 与「健康资料」的图标等宽的占位：会话本身不要图标，但文字要对齐 */}
-            <span className="h-4 w-4 shrink-0" aria-hidden />
+            {/* 行首小圆圈：与「健康资料」的图标同格，文字因此仍与兄弟项左对齐 */}
+            <ConversationBullet />
             <span ref={labelRef} className="truncate">
               {conversation.title}
             </span>

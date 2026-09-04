@@ -44,7 +44,7 @@ export function AppShell() {
   const memberMatch = useMatch({ path: "/members/:memberId", end: false });
   const memberId = params.memberId ?? memberMatch?.params.memberId;
   const navigate = useNavigate();
-  // 窄屏（<md 768px）默认收起：固定 w-64 的侧栏在手机上会把内容挤到 ~130px，
+  // 窄屏（<md 768px）默认收起：固定 280px 的侧栏在手机上会把内容挤到 ~110px，
   // 状态徽章溢出卡片、标题逐字换行。收起为 w-14 图标栏后内容区可用，
   // 且折叠态「打开档案菜单」弹层仍可进入任一成员的健康资料。
   const [collapsed, setCollapsed] = useState(() => typeof window !== "undefined" && window.innerWidth < 768);
@@ -92,7 +92,9 @@ export function AppShell() {
         <aside
           className={cn(
             "flex shrink-0 flex-col border-r border-black/10 bg-canvas transition-all duration-200",
-            collapsed ? "w-14" : "w-64",
+            // 展开态 280px（不是 Tailwind 的整档）：会话标题在树里最长、最先被
+            // truncate 掉，256px 下中文只放得下 ~11 字，280px 多出 1–2 个字。
+            collapsed ? "w-14" : "w-[280px]",
           )}
         >
           <div

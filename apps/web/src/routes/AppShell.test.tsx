@@ -201,6 +201,21 @@ describe("AppShell member management", () => {
     expect(children.slice(0, -1).some(grower)).toBe(true);
   });
 
+  it("展开态侧栏宽 280px，收起后只剩图标轨", async () => {
+    const user = userEvent.setup();
+    renderShell("/members/member-a");
+    const aside = document.querySelector("aside")!;
+
+    // 280px 而非 Tailwind 的 w-64(256px)：会话标题是树里最长的一列，多出的 24px
+    // 直接换成 1–2 个可见汉字。改窄回去会让标题更早被 truncate。
+    expect(aside.className).toContain("w-[280px]");
+
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+
+    expect(aside.className).toContain("w-14");
+    expect(aside.className).not.toContain("w-[280px]");
+  });
+
   it("「新建档案」按钮用全圆角，与全站按钮一致", () => {
     renderShell("/members/member-a");
 
