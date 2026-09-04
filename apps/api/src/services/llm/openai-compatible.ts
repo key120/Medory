@@ -17,6 +17,9 @@ const DEFAULT_RETRY_AFTER_MS = 60_000;
 // 否则一个 429 会被多个层级放大成请求风暴。Retry-After 是上游窗口的等待提示，
 // 但 Queue consumer 会在等待期间持有解析租约，因此 retryAfterMs 还要限制最大等待时间。
 const MAX_HTTP_ATTEMPTS = 2;
+// vision 的 base64 分块尺寸（字节）。必须是 3 的倍数，理由见 arrayBufferToBase64。
+// 同时它也是一次 String.fromCharCode 展开的实参个数，取 3072 远低于 V8 的实参上限。
+const BASE64_CHUNK_BYTES = 3072;
 
 const defaultRuntime: OpenAICompatibleRuntime = {
   sleep: (ms, signal) =>
@@ -276,10 +279,26 @@ function isAbortError(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
 
-/** ArrayBuffer → base64（用于 vision 的 data URL）。btoa 在 Workers 运行时可用。 */
+/**
+ * ArrayBuffer → base64（用于 vision 的 data URL）。btoa 在 Workers 运行时可用。
+ *
+ * 逐 3072 字节分块 btoa 再拼接。**块大小必须是 3 的倍数**：base64 以 3 字节为一组独立
+ * 编码、只在整个输入的末尾补 `=`，所以除末块外都对齐到 3 的倍数时，分块结果与整体编码
+ * 逐字节相同（用例覆盖了空/1/2/3 字节与块边界 ±1）。
+ *
+ * **绝不要改回逐字节 `binary += String.fromCharCode(byte)`**：那种写法每拼一次就在 V8 里
+ * 挂一个 rope 节点，实测堆峰值约为输入的 33 倍（2.2MB→73.9MB，4.0MB→131.7MB），而
+ * Workers isolate 只有 128MB ⇒ 一张 4MB 图片单独就能把 Queue consumer 的 isolate 打死，
+ * 并发 3 份 2.5MB 的更是必爆。而 OOM 不是可 catch 的异常：consumer 在 claim CAS 之后被
+ * 杀，`markFailed`/`markForRetry` 都跑不到，文档行永久停在 processing 且用户侧无恢复路径
+ * （2026-09-04 线上真实发生过，6 份 2.3–4.2MB 的 jpg 全部卡死）。
+ * 也不要图省事写成一次性 `String.fromCharCode(...bytes)`：20MB 会直接 RangeError 爆栈。
+ */
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  const parts: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
+    parts.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + BASE64_CHUNK_BYTES))));
+  }
+  return parts.join("");
 }

@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Buffer } from "node:buffer";
+import { MAX_FILE_BYTES } from "@medory/shared";
 import { OpenAICompatibleProvider } from "../../src/services/llm/openai-compatible";
 import type { LLMConfig } from "../../src/services/llm/config";
 import { buildTranscribePrompt } from "../../src/prompts/transcribe";
@@ -60,6 +62,49 @@ describe("OpenAICompatibleProvider", () => {
     const body = JSON.parse(String((vi.mocked(fetch).mock.calls[0][1] as RequestInit).body));
     expect(body.response_format).toEqual({ type: "json_object" });
   });
+
+  // 下面两条一起守住 vision 的 base64 编码：第一条守"编码得对"（重写编码实现时不许改变输出），
+  // 第二条守"编码得下"（规格允许 20MB，就必须真能编完 20MB）。
+  it("vision 的 base64 与独立实现逐字节一致（全 256 字节值 / 空 / 块边界 ±1 / 三种填充收尾）", async () => {
+    // 每次调用都要一个**新的** Response：Response body 只能读一次，
+    // mockResolvedValue 复用同一个实例时第二次 vision 会抛 "Body has already been used"。
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(Response.json({ choices: [{ message: { content: "{}" } }] })))
+    );
+    const provider = new OpenAICompatibleProvider(testConfig);
+    // 3072 是实现的分块尺寸：0/1/2/3 覆盖三种填充收尾，3071/3072/3073 卡住块边界，
+    // 98305 跨多块且带 1 字节余数。字节值取 i % 256，覆盖全部 256 个取值。
+    const sizes = [0, 1, 2, 3, 3071, 3072, 3073, 98305];
+    for (const [call, size] of sizes.entries()) {
+      const bytes = new Uint8Array(size);
+      for (let i = 0; i < size; i += 1) bytes[i] = i % 256;
+      await provider.vision({ bytes: bytes.buffer, mimeType: "image/png", prompt: "p" });
+      const body = JSON.parse(String((vi.mocked(fetch).mock.calls[call][1] as RequestInit).body));
+      expect(body.messages[0].content[1].image_url.url).toBe(
+        `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`
+      );
+    }
+  });
+
+  it("vision 能编码规格允许的最大单文件（MAX_FILE_BYTES）", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(Response.json({ choices: [{ message: { content: "{}" } }] }))
+    );
+    const bytes = new Uint8Array(MAX_FILE_BYTES);
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = i % 251;
+    const provider = new OpenAICompatibleProvider(testConfig);
+    await provider.vision({ bytes: bytes.buffer, mimeType: "image/jpeg", prompt: "p" });
+    // 刻意不 JSON.parse 这个约 27MB 的请求体：再复制一份纯属给测试自己增加内存压力。
+    // base64 字母表里没有引号，所以从 data URL 前缀扫到下一个引号就是完整的 URL。
+    const raw = String((vi.mocked(fetch).mock.calls[0][1] as RequestInit).body);
+    const marker = "data:image/jpeg;base64,";
+    const start = raw.indexOf(marker);
+    expect(start).toBeGreaterThan(-1);
+    const end = raw.indexOf('"', start);
+    expect(end - start - marker.length).toBe(4 * Math.ceil(MAX_FILE_BYTES / 3));
+  }, 30_000);
 
   it("embed 校验返回条数与输入一致", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ data: [{ embedding: [1, 2] }] })));
