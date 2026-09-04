@@ -127,14 +127,66 @@ describe("MemberView", () => {
     expect(screen.getByText("doc-1.jpg")).toBeTruthy();
   });
 
-  it("最近资料最多 6 条，并提供查看全部链接", () => {
-    setDocuments(Array.from({ length: 9 }, (_v, i) => doc(`doc-${i + 1}`)));
+  it("最近资料最多 8 条（4 列 × 2 行），并提供查看全部链接", () => {
+    setDocuments(Array.from({ length: 11 }, (_v, i) => doc(`doc-${i + 1}`)));
     renderView();
 
-    expect(screen.getAllByTestId(/^doc-thumb$/)).toHaveLength(6);
+    // 8 = 网格在 2xl 下的 4 列 × 2 行，刚好铺满；改列数就要一并改这个上限
+    expect(screen.getAllByTestId(/^doc-thumb$/)).toHaveLength(8);
     expect(screen.getByRole("link", { name: /查看全部/ }).getAttribute("href")).toBe(
       "/members/member-1/documents"
     );
+  });
+
+  it("资料多于上限时标题标出「最近 8 份」，不多于时不标", () => {
+    setDocuments(Array.from({ length: 9 }, (_v, i) => doc(`doc-${i + 1}`)));
+    const { unmount } = renderView();
+
+    const suffix = screen.getByText(/（最近 8 份）/);
+    // 浅灰 + 不加粗，与加粗的标题分出层次（用户裁定的写法）
+    expect(suffix.className).toContain("text-ink-soft");
+    expect(suffix.className).toContain("font-normal");
+    unmount();
+
+    // 没被截断时挂这个后缀反而误导——9 份里显示 8 份才需要告知
+    setDocuments(Array.from({ length: 8 }, (_v, i) => doc(`doc-${i + 1}`)));
+    renderView();
+    expect(screen.queryByText(/（最近 8 份）/)).toBeNull();
+    expect(screen.getByRole("heading", { name: "最近资料" })).toBeTruthy();
+  });
+
+  it("可视区宽度与「健康资料」页一致，最近资料网格与 DocumentGrid 同断点", () => {
+    setDocuments([doc("doc-1")]);
+    const { container } = renderView();
+    const page = container.querySelector(".mx-auto");
+
+    // 两页同一成员上下切换，可视区宽度不该跳一下（MemberDocumentsView 也是 max-w-6xl）
+    expect(page?.className).toContain("max-w-6xl");
+    // 断点逐个对齐 DocumentGrid，两页在任何宽度下列数都相同
+    const grid = screen.getAllByTestId(/^doc-thumb$/)[0]?.closest(".grid");
+    expect(grid?.className).toContain("sm:grid-cols-2");
+    expect(grid?.className).toContain("xl:grid-cols-3");
+    expect(grid?.className).toContain("2xl:grid-cols-4");
+  });
+
+  it("「新建会话」与成员名同一行、靠右，且用线框样式", () => {
+    setDocuments([doc("doc-1")]);
+    renderView();
+    const heading = screen.getByRole("heading", { name: "妈妈", level: 1 });
+    const button = screen.getByRole("button", { name: /新建会话/ });
+
+    // 同一个 justify-between 行：标题在左、按钮在右（此前按钮单独占下一行）
+    const row = heading.parentElement!;
+    expect(row.className).toContain("justify-between");
+    expect(row.contains(button)).toBe(true);
+    expect(
+      heading.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    // 线框而非实心：与「健康资料」页的两个按钮同一档。default variant 是
+    // bg-accent + text-white，只有 outline 带 bg-transparent，用它做判别最干净
+    // （不能断言「不含 bg-accent」——outline 的 hover 态里就有 hover:bg-accent）。
+    expect(button.className).toContain("border-accent");
+    expect(button.className).toContain("bg-transparent");
   });
 
   it("订阅当前成员的解析事件", () => {

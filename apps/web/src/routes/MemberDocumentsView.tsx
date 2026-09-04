@@ -69,11 +69,12 @@ export function MemberDocumentsView() {
             </p>
           )}
           <Button variant="outline" size="sm" onClick={handleCreateConversation} disabled={createConversation.isPending}>
-            <MessageSquarePlus className="mr-2 h-4 w-4" aria-hidden />
+            {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
+            <MessageSquarePlus aria-hidden />
             新建会话
           </Button>
           <Button variant="outline" size="sm" onClick={upload.openUploadDialog}>
-            <Upload className="mr-2 h-4 w-4" aria-hidden />
+            <Upload aria-hidden />
             上传资料
           </Button>
         </div>

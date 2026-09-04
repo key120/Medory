@@ -14,7 +14,8 @@ import { useParseEvents } from "@/features/documents/useParseEvents";
 import { isActiveParseStatus } from "@/features/documents/docLabels";
 import { useCreateConversation } from "@/features/chat/useConversations";
 
-const RECENT_LIMIT = 6;
+// 4 列 × 2 行：网格与「健康资料」页同断点，所以取 8 条才刚好铺满两整行
+const RECENT_LIMIT = 8;
 
 export function MemberView() {
   const { memberId } = useParams();
@@ -49,23 +50,36 @@ export function MemberView() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl px-8 py-10">
-      <h1 className="text-2xl font-bold text-ink">{member.name}</h1>
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <Button size="sm" onClick={handleCreateConversation} disabled={createConversation.isPending}>
-          <MessageSquarePlus className="mr-2 h-4 w-4" aria-hidden />
-          新建会话
-        </Button>
-        {activeParseCount > 0 && (
-          <span data-testid="active-parse-count" className="text-sm text-ink-soft">
-            {activeParseCount} 份资料解析中
-          </span>
-        )}
-        {createError && (
-          <p role="alert" className="text-sm text-danger">
-            新建会话失败，请重试
-          </p>
-        )}
+    // max-w-6xl 与「健康资料」页同宽：两页同一成员上下切换，可视区宽度不该跳一下
+    <div className="mx-auto max-w-6xl px-8 py-10">
+      {/* 标题行右侧挂「新建会话」，与「健康资料」页的 header 同结构（那里是
+          标题 + 解析计数 + 两个线框按钮）。此前它单独占一行且是实心按钮，
+          在两页之间来回切时位置和权重都会跳。 */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold text-ink">{member.name}</h1>
+        <div className="flex flex-wrap items-center gap-3">
+          {activeParseCount > 0 && (
+            <span data-testid="active-parse-count" className="text-sm text-ink-soft">
+              {activeParseCount} 份资料解析中
+            </span>
+          )}
+          {createError && (
+            <p role="alert" className="text-sm text-danger">
+              新建会话失败，请重试
+            </p>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleCreateConversation}
+            disabled={createConversation.isPending}
+          >
+            {/* 图标不再带 mr-2：Button 的 base 已有 gap-2，两者叠加会变成 16px
+                的过宽间距；尺寸也由 base 的 [&_svg]:size-4 统一，不必重复写 */}
+            <MessageSquarePlus aria-hidden />
+            新建会话
+          </Button>
+        </div>
       </div>
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <InfoCard label="性别" value={genderLabel(member.gender)} />
@@ -90,7 +104,16 @@ export function MemberView() {
         ) : (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-lg font-semibold text-ink">最近资料</h2>
+              <h2 className="text-lg font-semibold text-ink">
+                最近资料
+                {/* 只在真被截断时才挂后缀：资料不足上限时全部都在这一页，
+                    再写「最近 8 份」反而误导。浅灰 + 不加粗，与标题分出层次。 */}
+                {documents.length > RECENT_LIMIT && (
+                  <span className="ml-1 text-sm font-normal text-ink-soft">
+                    （最近 {RECENT_LIMIT} 份）
+                  </span>
+                )}
+              </h2>
               <div className="flex items-center gap-3">
                 <Link
                   to={`/members/${member.id}/documents`}
@@ -99,12 +122,13 @@ export function MemberView() {
                   查看全部（{documents.length}）
                 </Link>
                 <Button variant="outline" size="sm" onClick={upload.openUploadDialog}>
-                  <Upload className="mr-2 h-4 w-4" aria-hidden />
-                  上传
+                  <Upload aria-hidden />
+                  上传资料
                 </Button>
               </div>
             </div>
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {/* 断点与 DocumentGrid 完全一致，两页的卡片列数因此在任何宽度下都相同 */}
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
               {recent.map((document) => (
                 <DocumentCard
                   key={document.id}

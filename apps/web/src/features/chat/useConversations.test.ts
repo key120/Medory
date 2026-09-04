@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
+import type { ConversationDetail, ConversationSummary } from "@medory/shared";
 import {
   conversationQueryKey,
   conversationsQueryKey,
   useConversation,
   useConversations,
   useCreateConversation,
+  useRenameConversation,
 } from "./useConversations";
 
 function wrapper(queryClient: QueryClient) {
@@ -156,5 +158,105 @@ describe("useCreateConversation", () => {
     expect(qc.getQueryState(["members"])?.isInvalidated).toBe(true);
     // 补 ["members"] 不等于可以放宽成员维度的 exact：其他成员的会话列表仍不得被波及。
     expect(qc.getQueryState(["conversations", "member-b"])?.isInvalidated).toBe(false);
+  });
+});
+
+describe("useRenameConversation", () => {
+  const summary = (id: string, title: string): ConversationSummary => ({
+    id,
+    member_id: "member-a",
+    title,
+    created_at: 1,
+    updated_at: 2,
+    message_count: 3,
+  });
+
+  /** 列表两条（一条改名、一条对照）+ 目标会话的详情缓存。 */
+  function seed(qc: QueryClient) {
+    qc.setQueryData(conversationsQueryKey("member-a"), [
+      summary("conv-a", "旧名字"),
+      summary("conv-b", "别动我"),
+    ]);
+    qc.setQueryData(conversationQueryKey("member-a", "conv-a"), {
+      ...summary("conv-a", "旧名字"),
+      messages: [],
+    } satisfies ConversationDetail);
+  }
+
+  const list = (qc: QueryClient) =>
+    qc.getQueryData<ConversationSummary[]>(conversationsQueryKey("member-a"));
+  const detail = (qc: QueryClient) =>
+    qc.getQueryData<ConversationDetail>(conversationQueryKey("member-a", "conv-a"));
+
+  it("乐观更新：PATCH 还在途，列表与详情的标题就已经是新值", async () => {
+    // fetch 停在 pending，保证下面读到的新标题只可能来自 onMutate，不是服务端响应
+    let settle!: (response: Response) => void;
+    vi.mocked(fetch).mockReturnValue(
+      new Promise<Response>((resolve) => {
+        settle = resolve;
+      }) as never
+    );
+    const qc = new QueryClient();
+    seed(qc);
+    const { result } = renderHook(() => useRenameConversation("member-a"), { wrapper: wrapper(qc) });
+
+    result.current.mutate({ conversationId: "conv-a", title: "新名字" });
+
+    // onMutate 先 await cancelQueries，所以乐观值在随后的微任务里落地
+    await waitFor(() => {
+      expect(list(qc)?.find((item) => item.id === "conv-a")?.title).toBe("新名字");
+    });
+    expect(detail(qc)?.title).toBe("新名字");
+    // 只改目标那一条：同成员的另一条会话不得被顺手改写
+    expect(list(qc)?.find((item) => item.id === "conv-b")?.title).toBe("别动我");
+    // 请求确实还没结束——上面的新标题不是它带回来的
+    expect(result.current.isPending).toBe(true);
+
+    settle(new Response(JSON.stringify(summary("conv-a", "新名字")), { status: 200 }));
+  });
+
+  it("PATCH 失败后回滚到原标题，不把服务端不存在的名字留在界面上", async () => {
+    // 先让 fetch 停住，才能证明「乐观值确实生效过」——否则本用例在完全没有乐观
+    // 更新的实现下也会通过（标题从头到尾都是旧值），是个真空断言。
+    let fail!: (error: Error) => void;
+    vi.mocked(fetch).mockReturnValue(
+      new Promise<Response>((_resolve, reject) => {
+        fail = reject;
+      }) as never
+    );
+    const qc = new QueryClient();
+    seed(qc);
+    const { result } = renderHook(() => useRenameConversation("member-a"), { wrapper: wrapper(qc) });
+
+    result.current.mutate({ conversationId: "conv-a", title: "新名字" });
+    await waitFor(() => {
+      expect(list(qc)?.find((item) => item.id === "conv-a")?.title).toBe("新名字");
+    });
+
+    fail(new Error("network down"));
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(list(qc)?.find((item) => item.id === "conv-a")?.title).toBe("旧名字");
+    expect(detail(qc)?.title).toBe("旧名字");
+  });
+
+  it("改名不碰成员列表（conversation_count 没变）", async () => {
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(JSON.stringify(summary("conv-a", "新名字")), { status: 200 })
+    );
+    const qc = new QueryClient();
+    seed(qc);
+    qc.setQueryData(["members"], [{ id: "member-a", conversation_count: 2 }]);
+    qc.setQueryData(conversationsQueryKey("member-b"), []);
+
+    const { result } = renderHook(() => useRenameConversation("member-a"), { wrapper: wrapper(qc) });
+    await result.current.mutateAsync({ conversationId: "conv-a", title: "新名字" });
+
+    // 与 useDeleteConversation 刻意不同：删除必须失效 ["members"]，改名不必
+    expect(qc.getQueryState(["members"])?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(conversationsQueryKey("member-b"))?.isInvalidated).toBe(false);
+    // 但本会话的两处缓存要回到服务端真值
+    expect(qc.getQueryState(conversationsQueryKey("member-a"))?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(conversationQueryKey("member-a", "conv-a"))?.isInvalidated).toBe(true);
   });
 });

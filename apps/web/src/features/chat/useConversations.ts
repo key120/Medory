@@ -54,22 +54,57 @@ export function useCreateConversation(memberId: string | undefined) {
   });
 }
 
+/** `useRenameConversation` 乐观更新的回滚快照。 */
+type RenameContext = {
+  listKey: ReturnType<typeof conversationsQueryKey>;
+  detailKey: ReturnType<typeof conversationQueryKey>;
+  prevList: ConversationSummary[] | undefined;
+  prevDetail: ConversationDetail | undefined;
+};
+
 /**
- * 重命名会话。只失效会话列表与该会话详情——`conversation_count` 没变，所以
- * 不碰 `["members"]`（多失效一次会让整个成员列表重取，纯浪费）。
+ * 重命名会话。只碰会话列表与该会话详情——`conversation_count` 没变，所以不碰
+ * `["members"]`（多失效一次会让整个成员列表重取，纯浪费）。
+ *
+ * **乐观更新**：`onMutate` 里就把两处缓存的 title 换掉，所以侧栏在回车那一刻即刻
+ * 显示新名字。此前只在 `onSuccess` 里失效，用户要等「PATCH 往返 + 列表重取」两趟
+ * 网络才看到改动（实测约 1 秒的可感延迟，像是没生效）。失败时 `onError` 按快照
+ * 回滚——否则界面会留着一个服务端并不存在的名字，直到下一次重取才纠正。
+ *
+ * 先 `cancelQueries` 再写缓存：一个在途的列表 GET 会带着旧标题返回并盖掉乐观值。
  *
  * 服务端刻意不刷新 `updated_at`（列表按「最后活跃时间」倒序），所以改名不会让
  * 陈旧会话跳到今天活跃会话之前——前端也不要自己重排。
  */
 export function useRenameConversation(memberId: string | undefined) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ conversationId, title }: { conversationId: string; title: string }) =>
+  return useMutation<ConversationSummary, Error, { conversationId: string; title: string }, RenameContext>({
+    mutationFn: ({ conversationId, title }) =>
       api.patch<ConversationSummary>(
         `/api/members/${memberId}/conversations/${conversationId}`,
         { title }
       ),
-    onSuccess: (_data, { conversationId }) => {
+    onMutate: async ({ conversationId, title }) => {
+      const listKey = conversationsQueryKey(memberId);
+      const detailKey = conversationQueryKey(memberId, conversationId);
+      await qc.cancelQueries({ queryKey: listKey, exact: true });
+      const prevList = qc.getQueryData<ConversationSummary[]>(listKey);
+      const prevDetail = qc.getQueryData<ConversationDetail>(detailKey);
+      qc.setQueryData<ConversationSummary[]>(listKey, (current) =>
+        current?.map((item) => (item.id === conversationId ? { ...item, title } : item))
+      );
+      qc.setQueryData<ConversationDetail>(detailKey, (current) =>
+        current ? { ...current, title } : current
+      );
+      return { listKey, detailKey, prevList, prevDetail };
+    },
+    onError: (_error, _variables, context) => {
+      if (!context) return;
+      if (context.prevList) qc.setQueryData(context.listKey, context.prevList);
+      if (context.prevDetail) qc.setQueryData(context.detailKey, context.prevDetail);
+    },
+    // 成功与失败都回到服务端真值：成功时重取的标题与乐观值一致，界面不会闪
+    onSettled: (_data, _error, { conversationId }) => {
       if (!memberId) return;
       void qc.invalidateQueries({ queryKey: conversationsQueryKey(memberId), exact: true });
       void qc.invalidateQueries({

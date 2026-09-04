@@ -135,13 +135,14 @@ export function DocumentPreviewDialog({
             <div className="flex flex-wrap items-center gap-2 pt-2 md:mt-auto">
               {canReparse && (
                 <Button variant="outline" onClick={handleReparse} disabled={reparse.isPending}>
-                  <RotateCcw className="mr-2 h-4 w-4" aria-hidden />
+                  {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
+                  <RotateCcw aria-hidden />
                   重试解析
                 </Button>
               )}
               {!confirmingDelete ? (
                 <Button variant="ghost" className="text-danger hover:text-danger" onClick={() => setConfirmingDelete(true)}>
-                  <Trash2 className="mr-2 h-4 w-4" aria-hidden />
+                  <Trash2 aria-hidden />
                   删除资料
                 </Button>
               ) : (
