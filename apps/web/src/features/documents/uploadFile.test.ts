@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MAX_FILE_BYTES } from "@medory/shared";
 
 // heic2any 是浏览器专用库（依赖 canvas），jsdom 下不可真跑：mock 掉，只验证「先转码再算 hash」的次序。
 const heic2anyMock = vi.hoisted(() => vi.fn());
@@ -162,11 +163,12 @@ describe("uploadFile", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("超过 20MB 在 presign 之前失败", async () => {
+  it("超过单文件上限时在 presign 之前就失败", async () => {
     const calls = stubFetch([]);
     const { onProgress } = collectPhases();
     const huge = fileOf("大.jpg", "image/jpeg");
-    Object.defineProperty(huge, "size", { value: 20 * 1024 * 1024 + 1 });
+    // 从常量推导，别写死字节数：上限调整后写死的值可能仍然超限，用例会变成真空通过。
+    Object.defineProperty(huge, "size", { value: MAX_FILE_BYTES + 1 });
 
     await expect(uploadFile("member-1", huge, onProgress)).rejects.toThrow("FILE_SIZE_INVALID");
     expect(calls).toHaveLength(0);

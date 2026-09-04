@@ -292,7 +292,8 @@ function isAbortError(error: unknown): boolean {
  * 并发 3 份 2.5MB 的更是必爆。而 OOM 不是可 catch 的异常：consumer 在 claim CAS 之后被
  * 杀，`markFailed`/`markForRetry` 都跑不到，文档行永久停在 processing 且用户侧无恢复路径
  * （2026-09-04 线上真实发生过，6 份 2.3–4.2MB 的 jpg 全部卡死）。
- * 也不要图省事写成一次性 `String.fromCharCode(...bytes)`：20MB 会直接 RangeError 爆栈。
+ * 也不要图省事写成一次性 `String.fromCharCode(...bytes)`：实参个数等于字节数，`MAX_FILE_BYTES`
+ * 尺寸的文件会直接 `RangeError: Maximum call stack size exceeded`（有用例钉住）。
  */
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);

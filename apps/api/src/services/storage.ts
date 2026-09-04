@@ -2,8 +2,8 @@ import { AwsClient } from "aws4fetch";
 import type { Env } from "../types";
 
 /**
- * presigned PUT 有效期（秒）。取 10 分钟：足够 20MB 在慢网络下传完，
- * 又不给签名过长的可用窗口。
+ * presigned PUT 有效期（秒）。取 10 分钟：足够 `MAX_FILE_BYTES`（现为 10MB）在慢网络下
+ * 传完，又不给签名过长的可用窗口。
  * 注意：aws4fetch 若不显式设置 X-Amz-Expires，会静默默认 86400（24 小时）。
  */
 export const PRESIGN_EXPIRES_SECONDS = 600;

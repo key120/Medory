@@ -64,7 +64,7 @@ describe("OpenAICompatibleProvider", () => {
   });
 
   // 下面两条一起守住 vision 的 base64 编码：第一条守"编码得对"（重写编码实现时不许改变输出），
-  // 第二条守"编码得下"（规格允许 20MB，就必须真能编完 20MB）。
+  // 第二条守"编码得下"（`MAX_FILE_BYTES` 允许多大，就必须真能编完那么大）。
   it("vision 的 base64 与独立实现逐字节一致（全 256 字节值 / 空 / 块边界 ±1 / 三种填充收尾）", async () => {
     // 每次调用都要一个**新的** Response：Response body 只能读一次，
     // mockResolvedValue 复用同一个实例时第二次 vision 会抛 "Body has already been used"。

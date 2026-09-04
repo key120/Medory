@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ACCEPTED_MIME_TYPES, MAX_FILES_PER_BATCH } from "@medory/shared";
+import { ACCEPTED_MIME_TYPES, MAX_FILES_PER_BATCH, MAX_FILE_BYTES } from "@medory/shared";
 import { UploadDropzone } from "./UploadDropzone";
 
 afterEach(() => cleanup());
@@ -84,18 +84,19 @@ describe("UploadDropzone", () => {
     expect(screen.getByRole("alert").textContent).toContain("坏.txt");
   });
 
-  it("超过 20MB 的文件被拒绝并提示体积", async () => {
+  it("超过单文件上限的文件被拒绝并提示体积", async () => {
     const onFiles = vi.fn();
     const user = userEvent.setup();
     render(<UploadDropzone onFiles={onFiles} />);
     const huge = fileOf("大.jpg");
-    Object.defineProperty(huge, "size", { value: 20 * 1024 * 1024 + 1 });
+    // 用常量推导而不是写死字节数：上限调整时这条用例要跟着动，不能因为写死而变成真空通过。
+    Object.defineProperty(huge, "size", { value: MAX_FILE_BYTES + 1 });
 
     await user.upload(fileInput(), [huge]);
 
     expect(onFiles).not.toHaveBeenCalled();
     expect(screen.getByRole("alert").textContent).toContain("大.jpg");
-    expect(screen.getByRole("alert").textContent).toContain("20MB");
+    expect(screen.getByRole("alert").textContent).toContain("10MB");
   });
 
   it("界面不暴露实现细节（并发/SSE/vision）", () => {
@@ -103,7 +104,7 @@ describe("UploadDropzone", () => {
 
     const text = screen.getByTestId("upload-dropzone").textContent ?? "";
     expect(text).not.toMatch(/并发|SSE|vision|队列/i);
-    expect(text).toContain("20MB");
+    expect(text).toContain("10MB");
   });
 
   it("拖拽经过时只切换视觉状态，不改变尺寸类", () => {

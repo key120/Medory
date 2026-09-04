@@ -1,8 +1,15 @@
 import { z } from "zod";
 
 // ============ 上传限制（规格 4.1）============
-/** 单文件上限 20MB */
-export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/**
+ * 单文件上限。**10MB 是被 Workers 的内存上限反推出来的，不是产品口味**：isolate 只有
+ * 128MB 且并发调用共享它，而 vision 一份文件要同时占住原始字节、base64（4/3 倍）与
+ * JSON 请求体三份。原本是 20MB，2026-09-04 因一批 2.3–4.2MB 的图把 Queue consumer
+ * 的 isolate 打死而下调（当时的编码实现还有 33 倍内存放大，已在 `fcb2eb4` 修掉）。
+ * 往上调之前必须重算「峰值 × `max_concurrency`」是否仍低于 128MB，`document.test.ts`
+ * 有用例把这个值钉住。
+ */
+export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 /** 单次批量上限 20 个文件 */
 export const MAX_FILES_PER_BATCH = 20;
 /** 允许的 MIME。HEIC 由前端 heic2any 转 JPEG 后再上传，故服务端也接受 heic 以兼容直传兜底 */
@@ -63,7 +70,12 @@ export type FactCategory = (typeof FACT_CATEGORIES)[number];
 export const presignRequestSchema = z.object({
   file_name: z.string().min(1, "文件名必填").max(255, "文件名过长"),
   mime_type: z.enum(ACCEPTED_MIME_TYPES),
-  size_bytes: z.number().int().positive().max(MAX_FILE_BYTES, "单文件不得超过 20MB"),
+  // 文案从常量推导，避免改了上限忘了改提示（历史上这两处就是分开写死的）
+  size_bytes: z
+    .number()
+    .int()
+    .positive()
+    .max(MAX_FILE_BYTES, `单文件不得超过 ${MAX_FILE_BYTES / (1024 * 1024)}MB`),
   sha256: z
     .string()
     .regex(/^[0-9a-f]{64}$/, "sha256 必须是 64 位小写十六进制"),

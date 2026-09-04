@@ -22,9 +22,22 @@ describe("presignRequestSchema", () => {
     expect(presignRequestSchema.parse(valid)).toEqual(valid);
   });
 
-  it("拒绝超过 20MB 的文件", () => {
+  // 10MB 不是随手定的数：Workers isolate 只有 128MB 且并发调用共享它，而 vision 要为
+  // 同一份文件同时留下原始字节、base64（4/3 倍）和 JSON 请求体三份。上限每往上调一档都
+  // 得重新算这笔账，所以钉死在用例里，别当成可以顺手改的配置。
+  it("单文件上限锁定在 10MB（受 Workers isolate 的 128MB 内存约束）", () => {
+    expect(MAX_FILE_BYTES).toBe(10 * 1024 * 1024);
+  });
+
+  it("拒绝超过上限的文件", () => {
     const res = presignRequestSchema.safeParse({ ...valid, size_bytes: MAX_FILE_BYTES + 1 });
     expect(res.success).toBe(false);
+  });
+
+  it("超限报错文案报的是当前上限，不是写死的数字", () => {
+    const res = presignRequestSchema.safeParse({ ...valid, size_bytes: MAX_FILE_BYTES + 1 });
+    expect(res.success).toBe(false);
+    if (!res.success) expect(res.error.issues[0].message).toBe("单文件不得超过 10MB");
   });
 
   it("拒绝不支持的 MIME", () => {
