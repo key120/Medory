@@ -7,7 +7,6 @@ import { useMember } from "@/features/members/useMembers";
 import { DocumentGrid } from "@/features/documents/DocumentGrid";
 import { DocumentPreviewDialog } from "@/features/documents/DocumentPreviewDialog";
 import { UploadDropzone } from "@/features/documents/UploadDropzone";
-import { UploadQueueList } from "@/features/documents/UploadQueueList";
 import { useUpload } from "@/features/documents/UploadProvider";
 import { useDocuments } from "@/features/documents/useDocuments";
 import { useParseEvents } from "@/features/documents/useParseEvents";
@@ -94,8 +93,6 @@ export function MemberDocumentsView() {
           <UploadDropzone onFiles={upload.enqueue} disabled={!memberId} />
         </div>
       )}
-
-      <UploadQueueList items={upload.items} onRetry={upload.retry} />
 
       <DocumentPreviewDialog
         document={preview}

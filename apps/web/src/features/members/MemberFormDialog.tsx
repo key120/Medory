@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
+import { ChevronDown } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 import {
   EMPTY_MEMBER_FORM,
   formValuesToCreateInput,
@@ -21,7 +23,7 @@ import {
 import { useCreateMember, useUpdateMember } from "./useMembers";
 
 const GENDERS = [
-  { value: "", label: "未填写" },
+  { value: "", label: "请选择" },
   { value: "male", label: "男" },
   { value: "female", label: "女" },
   { value: "other", label: "其他" },
@@ -96,12 +98,14 @@ export function MemberFormDialog(props: MemberFormDialogProps) {
       <DialogContent className="max-h-[85vh] overflow-y-auto rounded-card sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="text-brand">
-            {mode === "create" ? "新建健康档案" : "编辑健康档案"}
+            {mode === "create" ? "新建档案" : "编辑档案"}
           </DialogTitle>
         </DialogHeader>
         <form onSubmit={onSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="m-name">档案名称 *</Label>
+            <Label htmlFor="m-name">
+              档案名称 <span className="text-danger">*</span>
+            </Label>
             <Input
               id="m-name"
               placeholder="例如：妈妈-李楠"
@@ -114,20 +118,29 @@ export function MemberFormDialog(props: MemberFormDialogProps) {
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label htmlFor="m-gender">性别</Label>
-              <select
-                id="m-gender"
-                value={values.gender}
-                onChange={(event) =>
-                  setField("gender", event.target.value as MemberFormValues["gender"])
-                }
-                className="h-9 w-full rounded-md border border-black/15 bg-white px-3 text-sm"
-              >
-                {GENDERS.map((gender) => (
-                  <option key={gender.value} value={gender.value}>
-                    {gender.label}
-                  </option>
-                ))}
-              </select>
+              <div className="relative">
+                <select
+                  id="m-gender"
+                  value={values.gender}
+                  onChange={(event) =>
+                    setField("gender", event.target.value as MemberFormValues["gender"])
+                  }
+                  className={cn(
+                    "h-10 w-full appearance-none rounded-md border border-black/15 bg-white pl-3 pr-9 text-sm",
+                    values.gender === "" ? "text-ink-soft" : "text-ink",
+                  )}
+                >
+                  {GENDERS.map((gender) => (
+                    <option key={gender.value} value={gender.value} className="text-ink">
+                      {gender.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  aria-hidden
+                  className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-soft"
+                />
+              </div>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="m-birth">出生日期</Label>
@@ -136,6 +149,16 @@ export function MemberFormDialog(props: MemberFormDialogProps) {
                 type="date"
                 value={values.birthDate}
                 onChange={(event) => setField("birthDate", event.target.value)}
+                className={cn(
+                  // Input 基类带 flex，会打乱原生 date 的 shadow 布局、让日历图标停在文本
+                  // 右侧而非最右（ml-auto 因此无效）。改用绝对定位把图标钉到右侧：relative
+                  // 提供定位上下文，right-[11px] + 1px 边框 = 距外框 12px，与性别/血型 chevron
+                  // 的 right-3 对齐；pr-9 给图标让位，避免长日期文本压到图标下。
+                  "relative pr-9 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:right-[11px] [&::-webkit-calendar-picker-indicator]:top-1/2 [&::-webkit-calendar-picker-indicator]:-translate-y-1/2 [&::-webkit-calendar-picker-indicator]:m-0",
+                  // 未选日期时「年/月/日」占位文本用辅助灰（同两个 select 的「请选择」），
+                  // 选中后恢复正文色。
+                  values.birthDate === "" ? "text-ink-soft" : "text-ink",
+                )}
               />
             </div>
           </div>
@@ -163,20 +186,29 @@ export function MemberFormDialog(props: MemberFormDialogProps) {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="m-blood">血型</Label>
-              <select
-                id="m-blood"
-                value={values.bloodType}
-                onChange={(event) =>
-                  setField("bloodType", event.target.value as MemberFormValues["bloodType"])
-                }
-                className="h-9 w-full rounded-md border border-black/15 bg-white px-3 text-sm"
-              >
-                {BLOOD_TYPES.map((bloodType) => (
-                  <option key={bloodType} value={bloodType}>
-                    {bloodType || "未填写"}
-                  </option>
-                ))}
-              </select>
+              <div className="relative">
+                <select
+                  id="m-blood"
+                  value={values.bloodType}
+                  onChange={(event) =>
+                    setField("bloodType", event.target.value as MemberFormValues["bloodType"])
+                  }
+                  className={cn(
+                    "h-10 w-full appearance-none rounded-md border border-black/15 bg-white pl-3 pr-9 text-sm",
+                    values.bloodType === "" ? "text-ink-soft" : "text-ink",
+                  )}
+                >
+                  {BLOOD_TYPES.map((bloodType) => (
+                    <option key={bloodType} value={bloodType} className="text-ink">
+                      {bloodType || "请选择"}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  aria-hidden
+                  className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-soft"
+                />
+              </div>
             </div>
           </div>
 
@@ -184,7 +216,7 @@ export function MemberFormDialog(props: MemberFormDialogProps) {
             <Label htmlFor="m-chronic">慢性病（逗号分隔）</Label>
             <Input
               id="m-chronic"
-              placeholder="高血压, 2型糖尿病"
+              placeholder="例如：高血压, 2型糖尿病"
               value={values.chronic}
               onChange={(event) => setField("chronic", event.target.value)}
             />
@@ -193,7 +225,7 @@ export function MemberFormDialog(props: MemberFormDialogProps) {
             <Label htmlFor="m-allergy">过敏（逗号分隔）</Label>
             <Input
               id="m-allergy"
-              placeholder="青霉素"
+              placeholder="例如：青霉素"
               value={values.allergies}
               onChange={(event) => setField("allergies", event.target.value)}
             />
@@ -202,7 +234,7 @@ export function MemberFormDialog(props: MemberFormDialogProps) {
             <Label htmlFor="m-meds">长期用药（逗号分隔）</Label>
             <Input
               id="m-meds"
-              placeholder="二甲双胍"
+              placeholder="例如：二甲双胍"
               value={values.meds}
               onChange={(event) => setField("meds", event.target.value)}
             />

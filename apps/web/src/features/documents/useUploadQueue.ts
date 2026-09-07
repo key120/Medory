@@ -118,5 +118,15 @@ export function useUploadQueue(memberId: string | undefined) {
     [memberId, patchItem, runTask]
   );
 
-  return { enqueue, retry, items, isUploading: activeCount > 0 };
+  /**
+   * 清空队列展示项（含 retry 用的 File 缓存）。上传对话框每次打开时调用，
+   * 使其只显示本次拖入的一批，不再堆积历史已完成/失败行。在途上传不受影响：
+   * runTask 闭包持有各自的 File，且 patchItem 以 localId 匹配、行被清后静默 no-op。
+   */
+  const reset = useCallback(() => {
+    setItems([]);
+    filesRef.current.clear();
+  }, []);
+
+  return { enqueue, retry, reset, items, isUploading: activeCount > 0 };
 }

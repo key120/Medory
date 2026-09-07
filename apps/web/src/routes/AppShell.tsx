@@ -168,13 +168,17 @@ export function AppShell() {
               {/* 这一块只剩「新建档案」：搜索已上移到 header 的图标位。
                   justify-center：图标与文案作为一组在按钮里居中，不再靠左贴边。
                   rounded-pill：与全站按钮（Button 组件、各页 CTA）同一档全圆角。
-                  animate-in fade-in：侧栏宽度有 200ms 过渡，而这块内容是条件渲染、
-                  会在展开的第一帧就整块蹦出来；淡入让它跟上宽度动画的节奏。 */}
-              <div className="animate-in fade-in px-3 pb-2 duration-200">
+                  展开动画顺畅性（这一整块是 collapsed 的条件渲染，展开首帧就整块挂载）：
+                  ① whitespace-nowrap + overflow-hidden —— 侧栏宽度做 56→280 的过渡，按钮
+                     w-full 会在窄帧里被挤，若不禁止换行「新建档案」会先卷成两行再抖开；
+                  ② delay-75 fill-mode-both —— 淡入推迟到宽度过渡接近完成后再发生，
+                     fill-mode-both 让延迟期间保持 opacity 0，于是那段挤压/裁剪的中间态
+                     全程不可见，只看到成形后的按钮平滑淡入。 */}
+              <div className="animate-in fade-in fill-mode-both overflow-hidden px-3 pb-2 delay-75 duration-75">
                 <button
                   type="button"
                   onClick={() => setCreateOpen(true)}
-                  className="flex w-full items-center justify-center gap-2 rounded-pill bg-accent px-3 py-2 text-sm text-white transition-colors hover:bg-brand"
+                  className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-pill bg-accent px-3 py-2 text-sm text-white transition-colors hover:bg-brand"
                 >
                   <Plus className="h-4 w-4" /> 新建档案
                 </button>

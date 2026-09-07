@@ -90,14 +90,14 @@ describe("MemberFormDialog", () => {
   it("shows create-mode title and action", () => {
     renderDialog({ mode: "create", open: true, onOpenChange: vi.fn() });
 
-    expect(screen.getByRole("heading", { name: "新建健康档案" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "新建档案" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "创建" })).toBeTruthy();
   });
 
   it("prefills every field in edit mode", () => {
     renderDialog({ mode: "edit", open: true, onOpenChange: vi.fn(), member: memberA });
 
-    expect(screen.getByRole("heading", { name: "编辑健康档案" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "编辑档案" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "保存" })).toBeTruthy();
     expect(inputValue("档案名称 *")).toBe("妈妈");
     expect(inputValue("性别")).toBe("female");

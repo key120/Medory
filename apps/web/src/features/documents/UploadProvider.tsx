@@ -30,9 +30,13 @@ export function UploadProvider({ memberId, children }: { memberId: string | unde
       retry: queue.retry,
       items: queue.items,
       isUploading: queue.isUploading,
-      openUploadDialog: () => setOpen(true),
+      openUploadDialog: () => {
+        // 每次打开都重置：避免上一批已完成/失败的进度行残留在弹窗里
+        queue.reset();
+        setOpen(true);
+      },
     }),
-    [queue.enqueue, queue.retry, queue.items, queue.isUploading]
+    [queue.enqueue, queue.retry, queue.reset, queue.items, queue.isUploading]
   );
 
   return (
