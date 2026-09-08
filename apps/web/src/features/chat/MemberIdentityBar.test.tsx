@@ -59,6 +59,28 @@ describe("MemberIdentityBar", () => {
     expect(screen.getByText("妈妈")).toBeTruthy();
   });
 
+  it("动作槽渲染在隔离声明右侧、同一簇内（窄屏换行时两者一起走）", () => {
+    render(
+      <MemberIdentityBar member={member} action={<button type="button">新建会话</button>} />
+    );
+
+    const claim = screen.getByText("本会话仅参考该成员资料");
+    const action = screen.getByRole("button", { name: "新建会话" });
+
+    // 同一个父容器 ⇒ flex-wrap 时不会把按钮甩到声明的上一行
+    expect(claim.parentElement).toBe(action.parentElement);
+    expect(
+      claim.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it("不传 action 时不留空槽", () => {
+    render(<MemberIdentityBar member={member} />);
+
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText("本会话仅参考该成员资料")).toBeTruthy();
+  });
+
   it("不再是卡片：与页面同底、无阴影，底边分割线画在整宽外层上", () => {
     const { container } = render(<MemberIdentityBar member={member} />);
     const band = container.firstElementChild as HTMLElement;

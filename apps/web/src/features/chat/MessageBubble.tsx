@@ -3,6 +3,7 @@ import remarkGfm from "remark-gfm";
 import type { Citation, Message } from "@medory/shared";
 import { cn } from "@/lib/utils";
 import { CitationList } from "./CitationCard";
+import { stripCiteMarkers } from "./citeMarkers";
 
 export interface MessageBubbleProps {
   role: Message["role"];
@@ -18,10 +19,26 @@ export interface MessageBubbleProps {
    * 父级渲染）；未传时卡片点击为空操作。
    */
   onCitationOpen?: (citations: Citation[]) => void;
+  /**
+   * 本条正文是否为「可能截在标记中间」的本地流式草稿。只影响 cite 标记的尾部剥离
+   * （见 citeMarkers.ts），服务端定稿正文必须保持 false。
+   */
+  streaming?: boolean;
 }
 
-export function MessageBubble({ role, content, citations = [], onCitationOpen }: MessageBubbleProps) {
+export function MessageBubble({
+  role,
+  content,
+  citations = [],
+  onCitationOpen,
+  streaming = false,
+}: MessageBubbleProps) {
   const isUser = role === "user";
+  // cite 标记是模型与后端之间的协议，对用户没有意义：出处已经以引用卡的形式单独
+  // 呈现（citations 由服务端校验后下发）。展示层统一抹掉标记，所以流式期间的回答
+  // 从第一个字起就是干净的，不会先摊一屏 `<cite id="…"/>` 再几秒后变整齐。
+  // 提问气泡同样过一遍：用户自己不会写这种标记，但正文一律不该出现 cite 语法。
+  const text = stripCiteMarkers(content, { streaming });
   return (
     <div className={cn("flex w-full", isUser ? "justify-end" : "justify-start")}>
       <div
@@ -39,7 +56,7 @@ export function MessageBubble({ role, content, citations = [], onCitationOpen }:
         )}
       >
         <div className="break-words [&_a]:text-accent [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-black/15 [&_blockquote]:pl-3 [&_code]:text-xs [&_li]:ml-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_pre]:overflow-x-auto [&_strong]:font-semibold [&_table]:my-2 [&_table]:w-full [&_table]:text-xs [&_td]:border [&_td]:border-black/10 [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-black/10 [&_th]:px-2 [&_th]:py-1 [&_ul]:list-disc [&_ul]:pl-5">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
         </div>
         {citations.length > 0 && <CitationList citations={citations} onOpen={onCitationOpen ?? (() => {})} />}
       </div>

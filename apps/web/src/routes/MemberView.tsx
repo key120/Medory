@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { MessageSquarePlus, Upload } from "lucide-react";
+import { Link, useParams } from "react-router-dom";
+import { Upload } from "lucide-react";
 import type { DocumentSummary } from "@medory/shared";
 import { Button } from "@/components/ui/button";
 import { useMember } from "@/features/members/useMembers";
@@ -11,20 +11,17 @@ import { useUpload } from "@/features/documents/UploadProvider";
 import { useDocuments } from "@/features/documents/useDocuments";
 import { useParseEvents } from "@/features/documents/useParseEvents";
 import { isActiveParseStatus } from "@/features/documents/docLabels";
-import { useCreateConversation } from "@/features/chat/useConversations";
+import { NewConversationButton } from "@/features/chat/NewConversationButton";
 
 // 4 列 × 2 行：网格与「健康资料」页同断点，所以取 8 条才刚好铺满两整行
 const RECENT_LIMIT = 8;
 
 export function MemberView() {
   const { memberId } = useParams();
-  const navigate = useNavigate();
   const { data: member, isLoading, isError } = useMember(memberId);
   const { data: documents = [] } = useDocuments(memberId);
   const upload = useUpload();
-  const createConversation = useCreateConversation(memberId);
   const [preview, setPreview] = useState<DocumentSummary | null>(null);
-  const [createError, setCreateError] = useState(false);
 
   // 只在本页建立一个 EventSource；路由切走时随组件卸载断开
   useParseEvents(memberId, documents);
@@ -36,17 +33,6 @@ export function MemberView() {
   const recent = [...documents].sort((a, b) => b.created_at - a.created_at).slice(0, RECENT_LIMIT);
   // 「活跃解析」= 待处理/进行中；只作状态展示，绝不阻止新建会话或上传
   const activeParseCount = documents.filter((document) => isActiveParseStatus(document.parse_status)).length;
-
-  async function handleCreateConversation() {
-    if (!memberId) return;
-    setCreateError(false);
-    try {
-      const conversation = await createConversation.mutateAsync();
-      navigate(`/members/${memberId}/conversations/${conversation.id}`);
-    } catch {
-      setCreateError(true);
-    }
-  }
 
   return (
     // max-w-6xl 与「健康资料」页同宽：两页同一成员上下切换，可视区宽度不该跳一下
@@ -62,22 +48,7 @@ export function MemberView() {
               {activeParseCount} 份资料解析中
             </span>
           )}
-          {createError && (
-            <p role="alert" className="text-sm text-danger">
-              新建会话失败，请重试
-            </p>
-          )}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleCreateConversation}
-            disabled={createConversation.isPending}
-          >
-            {/* 图标不再带 mr-2：Button 的 base 已有 gap-2，两者叠加会变成 16px
-                的过宽间距；尺寸也由 base 的 [&_svg]:size-4 统一，不必重复写 */}
-            <MessageSquarePlus aria-hidden />
-            新建会话
-          </Button>
+          <NewConversationButton memberId={memberId} />
         </div>
       </div>
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

@@ -100,7 +100,10 @@ export function MessageList({
             onCitationOpen={setActiveCitations}
           />
         ))}
-        {showDraft && <MessageBubble role="assistant" content={draft as string} />}
+        {/* streaming：本地草稿可能截在 cite 标记中间，交给气泡剥掉尾部半个标记。
+            上面 messages.map 的那些是服务端定稿正文，绝不能传（末尾合法的 `<`
+            会被吃掉）。 */}
+        {showDraft && <MessageBubble role="assistant" content={draft as string} streaming />}
         {showThinking && <ThinkingDots />}
         <div ref={bottomRef} />
       </div>

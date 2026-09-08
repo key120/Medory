@@ -151,6 +151,19 @@ describe("MessageList", () => {
     expect(screen.getByText("部分回答")).toBeTruthy();
   });
 
+  it("草稿以 streaming 渲染：尾部截断的半个 cite 标记不外泄", () => {
+    render(<MessageList messages={[]} draft={'总额 188.40 元 <cite id="1ae'} isStreaming />);
+
+    expect(document.body.textContent).not.toContain("<cite");
+    expect(screen.getByText(/总额 188\.40 元/)).toBeTruthy();
+  });
+
+  it("服务端消息不按 streaming 渲染：定稿正文末尾的小于号保留", () => {
+    render(<MessageList messages={[message("a", "assistant", "空腹血糖 <")]} />);
+
+    expect(screen.getByText(/空腹血糖 </)).toBeTruthy();
+  });
+
   it("点击引用卡打开原件抽屉（抽屉查询以传入的 memberId 为唯一来源）", async () => {
     vi.mocked(useDocument).mockReturnValue({ data: undefined, isLoading: true } as never);
     const user = userEvent.setup();

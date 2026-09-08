@@ -5,6 +5,7 @@ import { useMember } from "@/features/members/useMembers";
 import { useConversation } from "@/features/chat/useConversations";
 import { useChatStream } from "@/features/chat/useChatStream";
 import { MemberIdentityBar } from "@/features/chat/MemberIdentityBar";
+import { NewConversationButton } from "@/features/chat/NewConversationButton";
 import { MessageList, mergeVisibleMessages } from "@/features/chat/MessageList";
 import { Composer } from "@/features/chat/Composer";
 
@@ -47,7 +48,9 @@ export function ConversationView() {
     // 内部（身份条与 MessageList 各自负责），外层不再限宽——否则滚动条会被限在
     // 居中列的右缘，而不是贴着视口最右侧（见 MessageList 的注释）。
     <div className="flex h-full w-full min-w-0 flex-col">
-      <MemberIdentityBar member={member} />
+      {/* 「新建会话」就近放在身份条右侧：此前只有两个成员页有这个入口，用户想开新
+          话题得先退回档案页。按钮自带失败播报与跳转，本视图不接任何状态。 */}
+      <MemberIdentityBar member={member} action={<NewConversationButton memberId={memberId} />} />
       {isEmpty ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 p-6 text-center">
           <p className="text-sm text-ink">还没有消息</p>

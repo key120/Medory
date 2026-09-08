@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ConversationDetail, MemberDetail, Message } from "@medory/shared";
 import { ConversationView } from "./ConversationView";
@@ -7,12 +7,26 @@ import { useMember } from "@/features/members/useMembers";
 import { useConversation } from "@/features/chat/useConversations";
 import { useChatStream } from "@/features/chat/useChatStream";
 
+const { navigate, createConversation } = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  createConversation: vi.fn(),
+}));
+
 vi.mock("@/features/members/useMembers", () => ({ useMember: vi.fn() }));
-vi.mock("@/features/chat/useConversations", () => ({ useConversation: vi.fn() }));
+// 本文件整体替换 useConversations 模块，所以「新建会话」按钮用到的
+// useCreateConversation 也得在这里给出——漏了它按钮会在渲染时就抛。
+vi.mock("@/features/chat/useConversations", () => ({
+  useConversation: vi.fn(),
+  useCreateConversation: () => ({ mutateAsync: createConversation, isPending: false }),
+}));
 vi.mock("@/features/chat/useChatStream", () => ({ useChatStream: vi.fn() }));
 vi.mock("react-router-dom", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-router-dom")>();
-  return { ...actual, useParams: () => ({ memberId: "member-1", conversationId: "conv-1" }) };
+  return {
+    ...actual,
+    useParams: () => ({ memberId: "member-1", conversationId: "conv-1" }),
+    useNavigate: () => navigate,
+  };
 });
 
 afterEach(cleanup);
@@ -148,6 +162,43 @@ describe("ConversationView", () => {
     render(<ConversationView />);
 
     expect(screen.getByText("加载会话…")).toBeTruthy();
+  });
+
+  it("身份条上挂「新建会话」，点击后建会话并跳到新会话（无需退回档案页）", async () => {
+    createConversation.mockResolvedValue({
+      id: "conv-9",
+      member_id: "member-1",
+      title: "与妈妈的会话",
+      created_at: 1,
+      updated_at: 1,
+      message_count: 0,
+    });
+    const user = userEvent.setup();
+    render(<ConversationView />);
+
+    const claim = screen.getByText("本会话仅参考该成员资料");
+    const button = screen.getByRole("button", { name: /新建会话/ });
+    // 位置：隔离声明右侧
+    expect(
+      claim.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    await user.click(button);
+
+    expect(createConversation).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/members/member-1/conversations/conv-9"));
+  });
+
+  it("空会话也能新建会话（入口不随消息数消失）", () => {
+    vi.mocked(useConversation).mockReturnValue({
+      data: { ...conversation, messages: [] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    } as never);
+    render(<ConversationView />);
+
+    expect(screen.getByRole("button", { name: /新建会话/ })).toBeTruthy();
   });
 
   it("把流式状态接到列表与输入框（流式期间 Composer 禁用）", () => {

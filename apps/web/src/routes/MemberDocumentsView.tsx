@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { ChevronLeft, MessageSquarePlus, Upload } from "lucide-react";
+import { Link, useParams } from "react-router-dom";
+import { ChevronLeft, Upload } from "lucide-react";
 import type { DocumentSummary } from "@medory/shared";
 import { Button } from "@/components/ui/button";
 import { useMember } from "@/features/members/useMembers";
@@ -11,17 +11,14 @@ import { useUpload } from "@/features/documents/UploadProvider";
 import { useDocuments } from "@/features/documents/useDocuments";
 import { useParseEvents } from "@/features/documents/useParseEvents";
 import { isActiveParseStatus } from "@/features/documents/docLabels";
-import { useCreateConversation } from "@/features/chat/useConversations";
+import { NewConversationButton } from "@/features/chat/NewConversationButton";
 
 export function MemberDocumentsView() {
   const { memberId } = useParams();
-  const navigate = useNavigate();
   const { data: member, isLoading, isError } = useMember(memberId);
   const { data: documents = [], isLoading: documentsLoading } = useDocuments(memberId);
   const upload = useUpload();
-  const createConversation = useCreateConversation(memberId);
   const [preview, setPreview] = useState<DocumentSummary | null>(null);
-  const [createError, setCreateError] = useState(false);
 
   // 与 MemberView 相同：本页只建一个 EventSource，路由切换会卸载前一个，不会双订阅
   useParseEvents(memberId, documents);
@@ -32,17 +29,6 @@ export function MemberDocumentsView() {
 
   // 只作状态展示，不阻止上传或新建会话
   const activeParseCount = documents.filter((document) => isActiveParseStatus(document.parse_status)).length;
-
-  async function handleCreateConversation() {
-    if (!memberId) return;
-    setCreateError(false);
-    try {
-      const conversation = await createConversation.mutateAsync();
-      navigate(`/members/${memberId}/conversations/${conversation.id}`);
-    } catch {
-      setCreateError(true);
-    }
-  }
 
   return (
     <div className="mx-auto max-w-6xl px-8 py-10">
@@ -62,16 +48,7 @@ export function MemberDocumentsView() {
               {activeParseCount} 份解析中
             </span>
           )}
-          {createError && (
-            <p role="alert" className="text-sm text-danger">
-              新建会话失败，请重试
-            </p>
-          )}
-          <Button variant="outline" size="sm" onClick={handleCreateConversation} disabled={createConversation.isPending}>
-            {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
-            <MessageSquarePlus aria-hidden />
-            新建会话
-          </Button>
+          <NewConversationButton memberId={memberId} />
           <Button variant="outline" size="sm" onClick={upload.openUploadDialog}>
             <Upload aria-hidden />
             上传资料

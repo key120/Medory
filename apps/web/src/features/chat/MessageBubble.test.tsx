@@ -50,6 +50,43 @@ describe("MessageBubble", () => {
     expect(document.querySelector('[data-testid="citation-slot"]')).toBeNull();
   });
 
+  it("正文里的 cite 标记不显示给用户，出处只走引用卡", () => {
+    render(
+      <MessageBubble
+        role="assistant"
+        content={'空腹血糖 6.1 mmol/L <cite id="doc-1:0"/>'}
+        citations={[citation]}
+      />
+    );
+
+    // 标记本身一个字符都不该出现（react-markdown 不渲染 HTML ⇒ 未剥离时会以纯文本露出）
+    expect(document.body.textContent).not.toContain("<cite");
+    expect(document.body.textContent).not.toContain("doc-1:0");
+    expect(screen.getByText(/空腹血糖 6\.1 mmol\/L/)).toBeTruthy();
+    // 出处仍在：剥标记不等于丢引用
+    expect(screen.getByTestId("citation-card")).toBeTruthy();
+  });
+
+  it("流式草稿：尾部截断的半个标记也不外泄", () => {
+    render(<MessageBubble role="assistant" content={'总额 188.40 元 <cite id="1ae'} streaming />);
+
+    expect(document.body.textContent).not.toContain("<cite");
+    expect(document.body.textContent).not.toContain("1ae");
+    expect(screen.getByText(/总额 188\.40 元/)).toBeTruthy();
+  });
+
+  it("定稿正文（非流式）末尾的小于号原样保留，不被当成半个标记吃掉", () => {
+    render(<MessageBubble role="assistant" content="空腹血糖 <" />);
+
+    expect(screen.getByText(/空腹血糖 </)).toBeTruthy();
+  });
+
+  it("user 气泡的正文同样不显示 cite 语法", () => {
+    render(<MessageBubble role="user" content={'我的血糖 <cite id="x:0"/> 如何'} />);
+
+    expect(document.body.textContent).not.toContain("<cite");
+  });
+
   it("无引用时不渲染引用区", () => {
     render(<MessageBubble role="assistant" content="正文" />);
 
