@@ -69,7 +69,15 @@ VISION_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 EMBED_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 # AI Gateway 路由 id（embed 调用读 env.AI_GATEWAY_ID）
 AI_GATEWAY_ID = "medory"
-CHAT_MODEL = "deepseek-v4-flash"
+CHAT_MODEL = "deepseek-v4-flash-0731"
+# 2026-09-07～09-08：chat 模型连续试换中——deepseek-v4-flash（原基线，线上可用）→
+# claude-haiku-4-5-20251001-thinking（线上验证可用）→ gemini-3.8-flash（已部署但未测）→
+# 现为 deepseek-v4-flash-0731（用户指定，改完做线上测试）。模型名在 uiuihao 上是否被支持
+# 一律无法本地验证（本地 .dev.vars 无可用的模型 key），只能以线上实测为准；若上游不认名会
+# 立即非 2xx（**快失败**，数秒内 —— 与 429 那族的慢失败约 60s 明确区分，见 CLAUDE.md
+# 速度判读），届时改回 deepseek-v4-flash 或 claude-haiku-4-5-20251001-thinking 即可。
+# 代码侧兼容性：chat 流式走 adapter 的 delta.content，无 content 的帧静默跳过；DeepSeek 系
+# 是纯文本模型，只能用于 CHAT_MODEL——**绝不可填给 VISION_MODEL**（见下）。
 # vision 必须是多模态模型：deepseek-v4-flash 是纯文本模型，传 image_url 时它回
 # "未提供图片"（甚至上游 400）。gemini-2.5-flash 实测 1.9s 正确读图且支持
 # response_format:json_object（vision() 硬编码该约束）。改这里前先用真图验证候选模型能读图。
