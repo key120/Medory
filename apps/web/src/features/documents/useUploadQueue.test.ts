@@ -8,6 +8,8 @@ const uploadFileMock = vi.hoisted(() => vi.fn());
 vi.mock("./uploadFile", () => ({ uploadFile: uploadFileMock }));
 
 import { useUploadQueue } from "./useUploadQueue";
+import { completedLocalIds } from "./useUploadQueue";
+import type { UploadQueueItem } from "./useUploadQueue";
 
 function wrapper(queryClient: QueryClient) {
   return ({ children }: { children: ReactNode }) =>
@@ -237,5 +239,53 @@ describe("useUploadQueue", () => {
     });
     // 行与 File 都已清除，retry 静默无操作，不再触发上传
     expect(uploadFileMock).not.toHaveBeenCalled();
+  });
+
+  it("removeItem 删除该行并清掉其 File 缓存（删后无法再 retry）", async () => {
+    uploadFileMock.mockResolvedValue({ documentId: "doc-x", duplicate: false, duplicateStatus: null });
+    const qc = new QueryClient();
+    const { result } = renderHook(() => useUploadQueue("member-1"), { wrapper: wrapper(qc) });
+
+    await act(async () => {
+      result.current.enqueue([fileOf("a.jpg"), fileOf("b.jpg")]);
+    });
+    await waitFor(() => expect(result.current.items).toHaveLength(2));
+    const target = result.current.items[0].localId;
+
+    await act(async () => {
+      result.current.removeItem(target);
+    });
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.items.find((i) => i.localId === target)).toBeUndefined();
+
+    // File 缓存已清 ⇒ retry 该 localId 静默无操作，不再触发上传
+    uploadFileMock.mockClear();
+    await act(async () => {
+      result.current.removeItem("不存在"); // 未知 id 安全 no-op
+      result.current.retry(target);
+    });
+    expect(result.current.items).toHaveLength(1);
+    expect(uploadFileMock).not.toHaveBeenCalled();
+  });
+
+  it("completedLocalIds 只挑出文档已进终态的项", () => {
+    const mk = (localId: string, documentId: string | null): UploadQueueItem => ({
+      localId,
+      fileName: `${localId}.jpg`,
+      phase: documentId ? "queued" : "uploading",
+      percent: documentId ? 100 : 40,
+      documentId,
+      error: null,
+    });
+    const items = [mk("l1", "d1"), mk("l2", "d2"), mk("l3", "d3"), mk("l4", "d4"), mk("l5", null)];
+    const map = new Map<string, import("@medory/shared").ParseStatus>([
+      ["d1", "done"],
+      ["d2", "partial"],
+      ["d3", "failed"],
+      ["d4", "processing"],
+    ]);
+    // done/partial/failed → 入选；processing → 不选；无 documentId → 不选；不在 map（如已删）→ 不选
+    expect(completedLocalIds(items, map).sort()).toEqual(["l1", "l2", "l3"]);
+    expect(completedLocalIds([], map)).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { ParseStatus } from "@medory/shared";
 import { invalidateDocumentQueries } from "./useDocuments";
 import { uploadFile, type UploadPhase } from "./uploadFile";
 
@@ -19,6 +20,26 @@ export interface UploadQueueItem {
 interface QueueTask {
   localId: string;
   file: File;
+}
+
+const PARSE_TERMINAL: ReadonlySet<ParseStatus> = new Set<ParseStatus>(["done", "partial", "failed"]);
+
+/**
+ * 挑出「已上传（有 documentId）且其文档已进入解析终态」的项的 localId。
+ * 上传失败项 documentId 为 null，天然不入选（保留带重试）；文档尚未出现在 map 中
+ * （刚上传、列表未重取）也不入选（仍进行中）。纯函数，供 UploadProvider 的移除 effect 使用。
+ */
+export function completedLocalIds(
+  items: UploadQueueItem[],
+  parseStatusByDocId: Map<string, ParseStatus>,
+): string[] {
+  const out: string[] = [];
+  for (const item of items) {
+    if (item.documentId === null) continue;
+    const status = parseStatusByDocId.get(item.documentId);
+    if (status !== undefined && PARSE_TERMINAL.has(status)) out.push(item.localId);
+  }
+  return out;
 }
 
 export function useUploadQueue(memberId: string | undefined) {
@@ -116,6 +137,13 @@ export function useUploadQueue(memberId: string | undefined) {
     [memberId, patchItem, runTask]
   );
 
+  /** 移除单行并清掉其 File 缓存（解析终态由 UploadProvider 检测后调用）。未知 localId 安全 no-op。 */
+  const removeItem = useCallback((localId: string) => {
+    if (!mounted.current) return;
+    filesRef.current.delete(localId);
+    setItems((current) => current.filter((item) => item.localId !== localId));
+  }, []);
+
   /**
    * 清空队列展示项（含 retry 用的 File 缓存）。上传对话框每次打开时调用，
    * 使其只显示本次拖入的一批，不再堆积历史已完成/失败行。在途上传不受影响：
@@ -126,5 +154,5 @@ export function useUploadQueue(memberId: string | undefined) {
     filesRef.current.clear();
   }, []);
 
-  return { enqueue, retry, reset, items, isUploading: activeCount > 0 };
+  return { enqueue, retry, reset, removeItem, items, isUploading: activeCount > 0 };
 }
