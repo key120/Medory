@@ -71,17 +71,23 @@ export function DocumentPreviewDialog({
         </DialogHeader>
 
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[3fr_2fr] md:overflow-hidden">
-          {/* 左：原件。图片 contain 完整可见；PDF 交给浏览器内置查看器 */}
-          <div className="grid min-h-64 place-items-center bg-black/5 p-4 md:min-h-0 md:overflow-hidden">
+          {/* 左：原件。图片按宽度铺满、纵向可滚动看全（收费凭条这类细长图 object-contain
+              会被压得极小、看不清字），顶部对齐方便从头读。窄屏跟随外层 grid 单一滚动，
+              桌面本栏独立滚动。PDF 交给浏览器内置查看器。 */}
+          <div className="flex min-h-64 justify-center bg-black/5 p-4 md:min-h-0 md:overflow-y-auto">
             {isImage ? (
-              <img src={fileUrl} alt={`${document.file_name} 原件`} className="max-h-full max-w-full object-contain" />
+              <img
+                src={fileUrl}
+                alt={`${document.file_name} 原件`}
+                className="h-auto w-full self-start object-contain"
+              />
             ) : (
               <iframe src={fileUrl} title={`${document.file_name} 原件`} className="h-full min-h-96 w-full" />
             )}
           </div>
 
-          {/* 右：元数据 + 全文 + 操作。窄屏由外层 grid 单一滚动，避免嵌套滚动 +
-              mt-auto 把操作行压到内容上；桌面才让本栏独立滚动。 */}
+          {/* 右：元数据 + 全文。操作行已抽到弹窗底部的固定 footer，本栏只承载可滚动内容。
+              窄屏由外层 grid 单一滚动，避免嵌套滚动；桌面才让本栏独立滚动。 */}
           <div className="flex min-h-0 flex-col gap-4 border-t border-black/10 p-6 md:overflow-y-auto md:border-l md:border-t-0">
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
               <Meta label="类型" value={docTypeLabel(detail?.doc_type ?? document.doc_type)} />
@@ -93,16 +99,13 @@ export function DocumentPreviewDialog({
 
             {status === "partial" && (
               <p role="note" className="rounded-card bg-amber-50 p-3 text-sm text-amber-900">
-                全文已保存，可用于检索；部分结构化字段未提取。可重试解析以补全字段。
+                全文已保存，问答与检索均可正常使用；如需补全，可重试解析，或换一张更清晰的照片重新上传。
               </p>
             )}
             {status === "failed" && (
               <p role="note" className="rounded-card bg-red-50 p-3 text-sm text-danger">
                 解析失败，原件仍可查看与下载。{parseError ? `（${parseError}）` : ""}
               </p>
-            )}
-            {status === "partial" && parseError && (
-              <p className="text-xs text-ink-soft">{parseError}</p>
             )}
 
             {detail?.summary && (
@@ -114,7 +117,7 @@ export function DocumentPreviewDialog({
 
             {detail?.content_md && (
               // 不加 min-h-0：否则窄屏 flex-col 里本块会被压缩、正文 whitespace-pre-wrap
-              // 以 overflow visible 溢出压到下方操作行；让它取自然高度，由外层 grid 统一滚动。
+              // 以 overflow visible 溢出压到下方内容；让它取自然高度，由外层 grid 统一滚动。
               <div>
                 <h3 className="text-sm font-semibold text-ink">全文</h3>
                 {/* M2 先用纯文本 whitespace-pre-wrap；M3 接正式 Markdown renderer */}
@@ -128,11 +131,30 @@ export function DocumentPreviewDialog({
                 正在解析，稍后可查看全文
               </p>
             )}
+          </div>
+        </div>
 
-            {error && <p className="text-sm text-danger">{error}</p>}
-
-            {/* 桌面才用 mt-auto 把操作行顶到本栏底部；窄屏自然流在内容之后避免重叠 */}
-            <div className="flex flex-wrap items-center gap-2 pt-2 md:mt-auto">
+        {/* 操作 footer：固定在弹窗底部、不随内容滚动，方便用户随时重试/删除。
+            重试解析在左（存在时），删除资料 ml-auto 恒靠右——即使没有重试解析按钮，
+            删除也稳定停在右侧。确认框展开时占满整条 footer。 */}
+        <div className="shrink-0 border-t border-black/10 px-6 py-4">
+          {error && <p className="mb-2 text-sm text-danger">{error}</p>}
+          {confirmingDelete ? (
+            <div data-testid="delete-confirm" className="rounded-card bg-red-50 p-3">
+              <p className="text-sm text-danger">
+                确认删除「{document.file_name}」？原件与解析结果将一并移除，且不可恢复。
+              </p>
+              <div className="mt-3 flex gap-2">
+                <Button variant="destructive" onClick={handleDelete} disabled={deleteDocument.isPending}>
+                  确认删除
+                </Button>
+                <Button variant="ghost" onClick={() => setConfirmingDelete(false)} disabled={deleteDocument.isPending}>
+                  取消
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
               {canReparse && (
                 <Button variant="outline" onClick={handleReparse} disabled={reparse.isPending}>
                   {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
@@ -140,32 +162,16 @@ export function DocumentPreviewDialog({
                   重试解析
                 </Button>
               )}
-              {!confirmingDelete ? (
-                <Button variant="ghost" className="text-danger hover:text-danger" onClick={() => setConfirmingDelete(true)}>
-                  <Trash2 aria-hidden />
-                  删除资料
-                </Button>
-              ) : (
-                <div data-testid="delete-confirm" className="w-full rounded-card bg-red-50 p-3">
-                  <p className="text-sm text-danger">
-                    确认删除「{document.file_name}」？原件与解析结果将一并移除，且不可恢复。
-                  </p>
-                  <div className="mt-3 flex gap-2">
-                    <Button
-                      variant="destructive"
-                      onClick={handleDelete}
-                      disabled={deleteDocument.isPending}
-                    >
-                      确认删除
-                    </Button>
-                    <Button variant="ghost" onClick={() => setConfirmingDelete(false)} disabled={deleteDocument.isPending}>
-                      取消
-                    </Button>
-                  </div>
-                </div>
-              )}
+              <Button
+                variant="ghost"
+                className="ml-auto text-danger hover:text-danger"
+                onClick={() => setConfirmingDelete(true)}
+              >
+                <Trash2 aria-hidden />
+                删除资料
+              </Button>
             </div>
-          </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>

@@ -102,14 +102,14 @@ describe("DocumentPreviewDialog", () => {
     expect(screen.getByText(/空腹血糖 8\.9 mmol\/L/)).toBeTruthy();
   });
 
-  it("partial 明确说明全文可检索、部分字段未提取", () => {
+  it("partial 明确说明全文可检索、并给出补全途径", () => {
     setDetail(detail({ parse_status: "partial" }));
     renderDialog(summary({ parse_status: "partial" }));
 
     const notice = screen.getByRole("note").textContent ?? "";
     expect(notice).toContain("全文已保存");
     expect(notice).toContain("检索");
-    expect(notice).toContain("部分结构化字段未提取");
+    expect(notice).toContain("重试解析");
   });
 
   it("failed 提供重试解析按钮并调用 mutation", async () => {

@@ -3,7 +3,7 @@ import { NavLink, useMatch } from "react-router-dom";
 import { ChevronDown, ChevronRight, FolderHeart, User } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
 import { cn } from "@/lib/utils";
-import { useConversations } from "@/features/chat/useConversations";
+import { useConversations, usePrefetchConversations } from "@/features/chat/useConversations";
 import { ConversationRow } from "@/features/chat/ConversationRow";
 import { MemberActionsMenu, type MemberActionCallbacks } from "./MemberActionsMenu";
 
@@ -41,6 +41,11 @@ export function MemberRow({
   const { data: conversations = [] } = useConversations(member.id, {
     enabled: showChildren && hasConversations,
   });
+  // 悬停/聚焦成员行即预取会话列表：把首次展开时才发的请求提前到「有展开意向」时，
+  // 让 200ms 的展开动画对着已就绪的内容跑，消除首次展开的布局跳变（详见 hook 注释）。
+  // 仅在确有会话时挂载，不对无会话成员发无谓请求。
+  const prefetchConversations = usePrefetchConversations(member.id);
+  const prefetchOnIntent = hasConversations ? prefetchConversations : undefined;
   // 选中态只标「当前真正打开的那一项」：站在成员详情页时高亮成员行，站在
   // 资料/会话子路由上时只高亮那个子项、成员行恢复普通样式。否则父子会同时
   // 高亮，看不出到底选中了哪一层。右侧「…」按钮的常显也跟着它——选中会话时
@@ -58,7 +63,11 @@ export function MemberRow({
 
   return (
     <div>
-      <div className="group relative flex items-center rounded-lg">
+      <div
+        className="group relative flex items-center rounded-lg"
+        onPointerEnter={prefetchOnIntent}
+        onFocusCapture={prefetchOnIntent}
+      >
         {hasDocuments || hasConversations ? (
           <button
             type="button"

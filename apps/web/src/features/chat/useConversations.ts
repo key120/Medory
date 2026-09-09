@@ -22,6 +22,32 @@ export function useConversations(
   });
 }
 
+/**
+ * 预取某成员的会话列表，返回一个可挂到 hover/focus 的回调。
+ *
+ * 为什么需要：`MemberRow` 的会话列表 query 用 `enabled` 收紧到「节点可见」，所以
+ * **首次展开那一刻才第一次发请求**。展开是一段 200ms 的 grid 高度过渡，动画启动时
+ * `conversations` 还是空的、子树只有「健康资料」一项；请求中途返回后 `ConversationRow`
+ * 们才挂载、内容陡然变高，而 grid 已到 `1fr`（内容驱动高度）⇒ 动画中途布局跳变，
+ * 表现为「首次展开卡顿」。折叠再展开时数据已缓存、行早在 DOM 里，动画只跑高度，
+ * 所以顺滑——这正是用户观察到「折叠后卡顿消失」的原因。
+ *
+ * 修法：在用户把光标移到成员行上（有展开意向）时就 `prefetchQuery`，等真正点开时
+ * 数据通常已就绪，动画对着稳定内容跑。这不重新引入被刻意规避的 N+1：只对确有会话的
+ * 成员、且仅在真实交互（hover/focus）时预取一次；`prefetchQuery` 命中未过期缓存会
+ * 直接跳过，反复划过不会重复打网络。调用方负责只在 `hasConversations` 时挂载它。
+ */
+export function usePrefetchConversations(memberId: string | undefined) {
+  const qc = useQueryClient();
+  return () => {
+    if (!memberId) return;
+    void qc.prefetchQuery({
+      queryKey: conversationsQueryKey(memberId),
+      queryFn: () => api.get<ConversationSummary[]>(`/api/members/${memberId}/conversations`),
+    });
+  };
+}
+
 export function useConversation(memberId: string | undefined, conversationId: string | undefined) {
   return useQuery<ConversationDetail>({
     queryKey: conversationQueryKey(memberId, conversationId),
