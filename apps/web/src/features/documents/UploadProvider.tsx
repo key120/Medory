@@ -1,8 +1,10 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import type { ParseStatus } from "@medory/shared";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { UploadDropzone } from "./UploadDropzone";
 import { UploadQueueList } from "./UploadQueueList";
-import { useUploadQueue, type UploadQueueItem } from "./useUploadQueue";
+import { useDocuments } from "./useDocuments";
+import { completedLocalIds, useUploadQueue, type UploadQueueItem } from "./useUploadQueue";
 
 interface UploadContextValue {
   enqueue: (files: File[]) => void;
@@ -24,6 +26,21 @@ export function UploadProvider({ memberId, children }: { memberId: string | unde
   const queue = useUploadQueue(memberId);
   const [open, setOpen] = useState(false);
 
+  // 共享同一份文档列表（成员页/资料页已在订阅），派生 docId → parse_status 映射，
+  // 供「进入解析终态即从上传队列移除」判定。documents 引用稳定时 map 不重算。
+  const { data: documents = [] } = useDocuments(memberId);
+  const parseStatusByDocId = useMemo(
+    () => new Map<string, ParseStatus>(documents.map((doc) => [doc.id, doc.parse_status])),
+    [documents],
+  );
+  // 某项对应文档进入解析终态（done/partial/failed）即移除（先完成先消失）。
+  // removeItem 稳定；items 或 map 变化时重算并逐个移除。
+  useEffect(() => {
+    for (const localId of completedLocalIds(queue.items, parseStatusByDocId)) {
+      queue.removeItem(localId);
+    }
+  }, [parseStatusByDocId, queue.items, queue.removeItem]);
+
   const value = useMemo<UploadContextValue>(
     () => ({
       enqueue: queue.enqueue,
@@ -31,12 +48,11 @@ export function UploadProvider({ memberId, children }: { memberId: string | unde
       items: queue.items,
       isUploading: queue.isUploading,
       openUploadDialog: () => {
-        // 每次打开都重置：避免上一批已完成/失败的进度行残留在弹窗里
-        queue.reset();
+        // 不再清空：持久显示在途项，跨关闭/打开保留；进入解析终态的项由上面的 effect 自动移除。
         setOpen(true);
       },
     }),
-    [queue.enqueue, queue.retry, queue.reset, queue.items, queue.isUploading]
+    [queue.enqueue, queue.retry, queue.removeItem, queue.items, queue.isUploading]
   );
 
   return (
@@ -49,7 +65,7 @@ export function UploadProvider({ memberId, children }: { memberId: string | unde
             <DialogDescription>化验单、影像报告、处方、病历都可以上传</DialogDescription>
           </DialogHeader>
           <UploadDropzone onFiles={queue.enqueue} disabled={!memberId} />
-          <UploadQueueList items={queue.items} onRetry={queue.retry} />
+          <UploadQueueList items={queue.items} onRetry={queue.retry} parseStatusByDocId={parseStatusByDocId} />
         </DialogContent>
       </Dialog>
     </UploadContext.Provider>

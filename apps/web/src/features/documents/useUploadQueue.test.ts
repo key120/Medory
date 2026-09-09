@@ -200,47 +200,6 @@ describe("useUploadQueue", () => {
     expect(uploadFileMock).not.toHaveBeenCalled();
   });
 
-  it("reset 清空全部展示项（打开上传对话框时用于避免历史行残留）", async () => {
-    uploadFileMock.mockResolvedValue({ documentId: "doc-x", duplicate: false, duplicateStatus: null });
-    const qc = new QueryClient();
-    const { result } = renderHook(() => useUploadQueue("member-1"), { wrapper: wrapper(qc) });
-
-    await act(async () => {
-      result.current.enqueue([fileOf("a.jpg"), fileOf("b.jpg")]);
-    });
-    await waitFor(() => expect(result.current.isUploading).toBe(false));
-    expect(result.current.items).toHaveLength(2);
-
-    act(() => {
-      result.current.reset();
-    });
-    expect(result.current.items).toHaveLength(0);
-  });
-
-  it("reset 后旧 localId 无法再 retry（File 缓存一并清空）", async () => {
-    uploadFileMock.mockRejectedValueOnce(new Error("R2_UPLOAD_403"));
-    const qc = new QueryClient();
-    const { result } = renderHook(() => useUploadQueue("member-1"), { wrapper: wrapper(qc) });
-
-    await act(async () => {
-      result.current.enqueue([fileOf("待重试.jpg")]);
-    });
-    await waitFor(() => expect(result.current.items[0].phase).toBe("error"));
-    const localId = result.current.items[0].localId;
-
-    act(() => {
-      result.current.reset();
-    });
-    expect(result.current.items).toHaveLength(0);
-
-    uploadFileMock.mockClear();
-    await act(async () => {
-      result.current.retry(localId);
-    });
-    // 行与 File 都已清除，retry 静默无操作，不再触发上传
-    expect(uploadFileMock).not.toHaveBeenCalled();
-  });
-
   it("removeItem 删除该行并清掉其 File 缓存（删后无法再 retry）", async () => {
     uploadFileMock.mockResolvedValue({ documentId: "doc-x", duplicate: false, duplicateStatus: null });
     const qc = new QueryClient();
