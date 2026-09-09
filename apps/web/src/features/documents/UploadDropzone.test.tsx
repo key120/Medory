@@ -1,7 +1,12 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACCEPTED_MIME_TYPES, MAX_FILES_PER_BATCH, MAX_FILE_BYTES } from "@medory/shared";
+
+// expandPdf 依赖 pdfjs（浏览器库），此处只验证 UploadDropzone 的接线：mock 成可控替身。
+const expandPdfFilesMock = vi.hoisted(() => vi.fn());
+vi.mock("./expandPdf", () => ({ expandPdfFiles: expandPdfFilesMock }));
+
 import { UploadDropzone } from "./UploadDropzone";
 
 afterEach(() => cleanup());
@@ -15,6 +20,11 @@ function fileInput(): HTMLInputElement {
 }
 
 describe("UploadDropzone", () => {
+  beforeEach(() => {
+    expandPdfFilesMock.mockReset();
+    expandPdfFilesMock.mockImplementation(async (files: File[]) => ({ files, failures: [] }));
+  });
+
   it("accept 与 shared 的受理 MIME 清单一致", () => {
     render(<UploadDropzone onFiles={vi.fn()} />);
 
@@ -29,11 +39,11 @@ describe("UploadDropzone", () => {
 
     await user.upload(fileInput(), [fileOf("a.jpg"), fileOf("b.jpg")]);
 
-    expect(onFiles).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onFiles).toHaveBeenCalledTimes(1));
     expect(onFiles.mock.calls[0][0].map((file: File) => file.name)).toEqual(["a.jpg", "b.jpg"]);
   });
 
-  it("拖入文件触发回调", () => {
+  it("拖入文件触发回调", async () => {
     const onFiles = vi.fn();
     render(<UploadDropzone onFiles={onFiles} />);
 
@@ -41,7 +51,7 @@ describe("UploadDropzone", () => {
       dataTransfer: { files: [fileOf("拖入.jpg")], types: ["Files"] },
     });
 
-    expect(onFiles).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onFiles).toHaveBeenCalledTimes(1));
     expect(onFiles.mock.calls[0][0][0].name).toBe("拖入.jpg");
   });
 
@@ -68,9 +78,28 @@ describe("UploadDropzone", () => {
 
     await user.upload(fileInput(), [fileOf("好.jpg"), fileOf("坏.txt", "text/plain")]);
 
-    expect(onFiles).toHaveBeenCalledTimes(1);
-    expect(onFiles.mock.calls[0][0].map((file: File) => file.name)).toEqual(["好.jpg"]);
-    expect(screen.getByRole("alert").textContent).toContain("坏.txt");
+    await waitFor(() => {
+      expect(onFiles).toHaveBeenCalledTimes(1);
+      expect(onFiles.mock.calls[0][0].map((file: File) => file.name)).toEqual(["好.jpg"]);
+      expect(screen.getByRole("alert").textContent).toContain("坏.txt");
+    });
+  });
+
+  it("PDF 转换失败并入错误列表，且不阻断其余文件入队", async () => {
+    expandPdfFilesMock.mockResolvedValue({
+      files: [fileOf("好.jpg")],
+      failures: [{ fileName: "坏.pdf", reason: "第 2 页渲染失败" }],
+    });
+    const onFiles = vi.fn();
+    const user = userEvent.setup();
+    render(<UploadDropzone onFiles={onFiles} />);
+
+    await user.upload(fileInput(), [fileOf("好.jpg"), fileOf("坏.pdf", "application/pdf")]);
+
+    await waitFor(() => expect(onFiles).toHaveBeenCalledTimes(1));
+    expect(onFiles.mock.calls[0][0].map((f: File) => f.name)).toEqual(["好.jpg"]);
+    expect(screen.getByRole("alert").textContent).toContain("坏.pdf");
+    expect(screen.getByRole("alert").textContent).toContain("第 2 页渲染失败");
   });
 
   it("全部文件都不合法时不回调", async () => {

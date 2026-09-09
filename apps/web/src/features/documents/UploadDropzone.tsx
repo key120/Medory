@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import { ACCEPTED_MIME_TYPES, MAX_FILE_BYTES, MAX_FILES_PER_BATCH } from "@medory/shared";
 import { cn } from "@/lib/utils";
+import { expandPdfFiles } from "./expandPdf";
 
 interface UploadDropzoneProps {
   onFiles: (files: File[]) => void;
@@ -31,9 +32,10 @@ function screenFiles(files: File[]): { accepted: File[]; errors: string[] } {
 export function UploadDropzone({ onFiles, disabled = false }: UploadDropzoneProps) {
   const [dragging, setDragging] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
+  const [converting, setConverting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  function submit(list: FileList | File[] | null) {
+  async function submit(list: FileList | File[] | null) {
     if (disabled || !list) return;
     const files = Array.from(list);
     if (files.length === 0) return;
@@ -43,9 +45,18 @@ export function UploadDropzone({ onFiles, disabled = false }: UploadDropzoneProp
       return;
     }
     const { accepted, errors: rejected } = screenFiles(files);
-    setErrors(rejected);
-    if (accepted.length > 0) onFiles(accepted);
     if (inputRef.current) inputRef.current.value = ""; // 允许再次选择同一文件
+    if (accepted.length === 0) {
+      setErrors(rejected);
+      return;
+    }
+
+    // 图片型 PDF 在此逐页转图片（懒加载 pdfjs）；文字版 PDF 与图片原样通过。
+    setConverting(true);
+    const { files: expanded, failures } = await expandPdfFiles(accepted);
+    setConverting(false);
+    setErrors([...rejected, ...failures.map((f) => `${f.fileName}：${f.reason}`)]);
+    if (expanded.length > 0) onFiles(expanded);
   }
 
   return (
@@ -86,6 +97,7 @@ export function UploadDropzone({ onFiles, disabled = false }: UploadDropzoneProp
           <p className="mt-1 text-sm text-ink-soft">
             图片、HEIC 或 PDF，单份不超过 {MAX_FILE_MB}MB，一次最多 {MAX_FILES_PER_BATCH} 份
           </p>
+          {converting && <p className="mt-2 text-sm text-ink-soft">正在转换 PDF…</p>}
         </div>
       </label>
 
