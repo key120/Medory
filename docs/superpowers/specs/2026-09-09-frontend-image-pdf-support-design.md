@@ -50,11 +50,12 @@
   - pdf.js **无法打开**整个文件 ⇒ 回退：把原 PDF 放进 `files` 原样上传，交服务端按现状判定（不在前端硬失败）。
   - 非 PDF、文字版 PDF ⇒ 原样放进 `files`。
 
-### 接线：`UploadProvider` + `UploadDropzone`
+### 接线：`UploadDropzone`（收敛点）
 
-- `UploadProvider` 新增异步 `handleFiles(files)`：①按选中文件数校验批量上限；②置「展开中」轻提示；③`const { files: expanded, failures } = await expandPdfFiles(files)`；④`queue.enqueue(expanded)`；⑤`failures` 非空时在上传弹窗内如实展示（哪份 PDF 转换失败、原因），不静默；⑥清提示。`UploadDropzone` 的 `onFiles` 与 context 暴露的 `enqueue` 都改接 `handleFiles`。
-- `useUploadQueue.enqueue` 移除内部的 `TOO_MANY_FILES` 校验（前移到 `handleFiles` 对选中数判定）；队列其余逻辑（worker pool、重试、reset）不变。
-- `pdfjs-dist` 加入 `apps/web` 依赖；worker 用 Vite `?worker` 或 `workerPort` 在懒加载模块内挂载（不进首屏）。若 `pnpm install --frozen-lockfile` 报 `ERR_PNPM_IGNORED_BUILDS`，把 `pdfjs-dist` 登记进 `pnpm-workspace.yaml` 的 `allowBuilds`。
+- **展开放进 `UploadDropzone`，而非新增 `UploadProvider.handleFiles`**（规划期修正）：`context.enqueue` 全仓仅作为三处 `UploadDropzone` 的 `onFiles` 使用（上传对话框 + `MemberView` + `MemberDocumentsView`），从无直接调用；而成员页的内联 dropzone **不渲染队列/进度 UI**（上传进度卡只在对话框内），转换失败唯一可见的落点就是 `UploadDropzone` 自己的 `role="alert"` 错误列表。把展开与失败展示放这里，对三个入口一致，且与既有 `screenFiles` 预筛同处一层。
+- `UploadDropzone.submit` 改为异步：`screenFiles`（类型/大小）→ 选中数上限校验（**不变，对选中文件数**）→ 置「转换中」态 → `await expandPdfFiles(accepted)` → 把 `failures` 并入 `role="alert"` 错误列表 → `onFiles(result.files)`。`onFiles` 签名仍是 `(files: File[]) => void`（= `queue.enqueue`），`UploadProvider` 与两个成员页的接线**完全不变**。
+- `useUploadQueue.enqueue` **移除内部 `TOO_MANY_FILES` 校验**：展开后页数可 > 20，不能在此卡；选中数上限已由 `UploadDropzone.submit` 把守（全部三个入口都经它）。
+- `pdfjs-dist` 加入 `apps/web` 依赖；worker 用 Vite `?url` 导入设 `GlobalWorkerOptions.workerSrc`（在懒加载模块内设一次，不进首屏）。若 `pnpm install --frozen-lockfile` 报 `ERR_PNPM_IGNORED_BUILDS`，把 `pdfjs-dist` 登记进 `pnpm-workspace.yaml` 的 `allowBuilds`。
 
 ## 错误与边界
 
@@ -74,7 +75,7 @@
 - pdf.js 打开抛错 → 原 PDF File 进 `files`（回退）。
 - 批量上限：`handleFiles` 对选中文件数 > 20 报错；单 PDF 展开 N(>20) 页不报错。
 
-`useUploadQueue.test.ts` / `UploadProvider` 相关：上限校验点前移后既有断言相应调整（校验对象由入队文件数改为选中文件数）；`failures` 非空时的展示有断言覆盖。
+`useUploadQueue.test.ts` / `UploadDropzone.test.tsx`：`enqueue` 的 `TOO_MANY_FILES` 用例从队列测试移除（该校验移走）；`UploadDropzone` 既有「选中数超限报错」用例保留（校验仍在此），`submit` 改异步后，断言 `onFiles` 被调用的用例改用 `await waitFor(...)`；新增「PDF 转换失败并入错误列表」用例（mock `./expandPdf` 返回 `failures`）。
 
 ## 服务端
 
