@@ -121,6 +121,30 @@ describe("UploadDropzone", () => {
     await waitFor(() => expect(fileInput().disabled).toBe(false));
   });
 
+  it("转换在途时拖放不启动第二次并发提交", async () => {
+    // input disabled 挡不住拖放（drop 在 label 上，与 input 无关）；submit 里的 converting
+    // 早退才是唯一挡住拖放路径的关卡。用可控 deferred 卡住转换，验证第二次 drop 被早退。
+    let resolveExpand!: (value: { files: File[]; failures: never[] }) => void;
+    const deferred = new Promise<{ files: File[]; failures: never[] }>((resolve) => {
+      resolveExpand = resolve;
+    });
+    expandPdfFilesMock.mockReturnValue(deferred);
+    render(<UploadDropzone onFiles={vi.fn()} />);
+    const zone = screen.getByTestId("upload-dropzone");
+
+    // 第一次拖入 → 进入 converting（expandPdfFiles 被卡住），调用一次
+    fireEvent.drop(zone, { dataTransfer: { files: [fileOf("a.jpg")], types: ["Files"] } });
+    await waitFor(() => expect(fileInput().disabled).toBe(true));
+    expect(expandPdfFilesMock).toHaveBeenCalledTimes(1);
+
+    // 转换在途时再拖入 → 被 converting 早退挡下，不得再触发一次并发转换
+    fireEvent.drop(zone, { dataTransfer: { files: [fileOf("b.jpg")], types: ["Files"] } });
+    expect(expandPdfFilesMock).toHaveBeenCalledTimes(1);
+
+    resolveExpand({ files: [fileOf("a.jpg")], failures: [] });
+    await waitFor(() => expect(fileInput().disabled).toBe(false));
+  });
+
   it("全部文件都不合法时不回调", async () => {
     const onFiles = vi.fn();
     const user = userEvent.setup({ applyAccept: false });

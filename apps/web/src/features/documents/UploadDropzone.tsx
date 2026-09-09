@@ -36,7 +36,7 @@ export function UploadDropzone({ onFiles, disabled = false }: UploadDropzoneProp
   const inputRef = useRef<HTMLInputElement>(null);
 
   async function submit(list: FileList | File[] | null) {
-    if (disabled || !list) return;
+    if (disabled || converting || !list) return; // 转换在途时不接受新提交（含拖放，input disabled 挡不住它）
     const files = Array.from(list);
     if (files.length === 0) return;
 
