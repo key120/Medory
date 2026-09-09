@@ -7,7 +7,6 @@ import { createElement, type ReactNode } from "react";
 const uploadFileMock = vi.hoisted(() => vi.fn());
 vi.mock("./uploadFile", () => ({ uploadFile: uploadFileMock }));
 
-import { MAX_FILES_PER_BATCH } from "@medory/shared";
 import { useUploadQueue } from "./useUploadQueue";
 
 function wrapper(queryClient: QueryClient) {
@@ -129,24 +128,6 @@ describe("useUploadQueue", () => {
 
     const ids = result.current.items.map((item) => item.localId);
     expect(new Set(ids).size).toBe(2);
-  });
-
-  it("拒绝超过单批上限的入队", async () => {
-    const qc = new QueryClient();
-    const { result } = renderHook(() => useUploadQueue("member-1"), { wrapper: wrapper(qc) });
-
-    let error: unknown;
-    await act(async () => {
-      try {
-        result.current.enqueue(Array.from({ length: MAX_FILES_PER_BATCH + 1 }, (_v, i) => fileOf(`f${i}.jpg`)));
-      } catch (caught) {
-        error = caught;
-      }
-    });
-
-    expect((error as Error)?.message).toBe("TOO_MANY_FILES");
-    expect(uploadFileMock).not.toHaveBeenCalled();
-    expect(result.current.items).toHaveLength(0);
   });
 
   it("每个任务结束后都失效 documents 与 members（成功与失败都失效）", async () => {

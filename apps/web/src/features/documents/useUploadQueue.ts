@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { MAX_FILES_PER_BATCH } from "@medory/shared";
 import { invalidateDocumentQueries } from "./useDocuments";
 import { uploadFile, type UploadPhase } from "./uploadFile";
 
@@ -68,7 +67,6 @@ export function useUploadQueue(memberId: string | undefined) {
   const enqueue = useCallback(
     (files: File[]) => {
       if (!memberId || files.length === 0) return;
-      if (files.length > MAX_FILES_PER_BATCH) throw new Error("TOO_MANY_FILES");
 
       const tasks: QueueTask[] = files.map((file) => ({ localId: crypto.randomUUID(), file }));
       for (const task of tasks) filesRef.current.set(task.localId, task.file);
