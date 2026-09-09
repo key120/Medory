@@ -45,8 +45,36 @@ describe("UploadQueueList", () => {
 
     const live = screen.getByTestId("upload-queue-summary");
     expect(live.getAttribute("aria-live")).toBe("polite");
+    // 两个 uploading 项：反映实时集合，不再显示「已提交 0 份」
+    expect(live.textContent).toContain("共 2 份");
+    expect(live.textContent).toContain("上传中 2");
     // 每行不得各自带 live region
     expect(document.querySelectorAll("[aria-live]").length).toBe(1);
+  });
+
+  it("已上传项按 parseStatusByDocId 显示解析状态", () => {
+    const map = new Map<import("@medory/shared").ParseStatus | string, import("@medory/shared").ParseStatus>();
+    (map as Map<string, import("@medory/shared").ParseStatus>).set("doc-1", "processing");
+    render(
+      <UploadQueueList
+        items={[item({ phase: "queued", percent: 100, documentId: "doc-1" })]}
+        onRetry={vi.fn()}
+        parseStatusByDocId={map as Map<string, import("@medory/shared").ParseStatus>}
+      />,
+    );
+    expect(screen.getByText("解析中")).toBeTruthy();
+  });
+
+  it("已上传项在 map 里为 pending 时显示等待解析", () => {
+    const map = new Map<string, import("@medory/shared").ParseStatus>([["doc-2", "pending"]]);
+    render(
+      <UploadQueueList
+        items={[item({ phase: "queued", percent: 100, documentId: "doc-2" })]}
+        onRetry={vi.fn()}
+        parseStatusByDocId={map}
+      />,
+    );
+    expect(screen.getByText("等待解析")).toBeTruthy();
   });
 
   it("失败行提供重试按钮并回传 localId", async () => {

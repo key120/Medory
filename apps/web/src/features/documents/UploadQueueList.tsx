@@ -1,10 +1,13 @@
 import { FileText, RotateCcw } from "lucide-react";
+import type { ParseStatus } from "@medory/shared";
 import { cn } from "@/lib/utils";
 import type { UploadQueueItem } from "./useUploadQueue";
+import { PARSE_STATUS_LABELS } from "./docLabels";
 
 interface UploadQueueListProps {
   items: UploadQueueItem[];
   onRetry: (localId: string) => void;
+  parseStatusByDocId?: Map<string, ParseStatus>;
 }
 
 const PHASE_LABELS: Record<UploadQueueItem["phase"], string> = {
@@ -16,11 +19,30 @@ const PHASE_LABELS: Record<UploadQueueItem["phase"], string> = {
   error: "上传失败",
 };
 
-export function UploadQueueList({ items, onRetry }: UploadQueueListProps) {
+const UPLOADING_PHASES = new Set<UploadQueueItem["phase"]>(["preparing", "uploading", "completing"]);
+
+/** 行状态文案：上传阶段用 PHASE_LABELS；已上传项优先用文档解析状态（等待解析/解析中）。 */
+function rowStatusLabel(item: UploadQueueItem, parseStatusByDocId: Map<string, ParseStatus>): string {
+  if (item.phase === "error" || UPLOADING_PHASES.has(item.phase)) return PHASE_LABELS[item.phase];
+  const status = item.documentId ? parseStatusByDocId.get(item.documentId) : undefined;
+  return status ? PARSE_STATUS_LABELS[status] : PHASE_LABELS[item.phase];
+}
+
+export function UploadQueueList({ items, onRetry, parseStatusByDocId = new Map() }: UploadQueueListProps) {
   if (items.length === 0) return null;
 
-  const done = items.filter((item) => item.phase === "queued" || item.phase === "duplicate").length;
-  const failed = items.filter((item) => item.phase === "error").length;
+  const uploading = items.filter((i) => UPLOADING_PHASES.has(i.phase)).length;
+  const failed = items.filter((i) => i.phase === "error").length;
+  const parsing = items.filter(
+    (i) => i.documentId != null && parseStatusByDocId.get(i.documentId) === "processing",
+  ).length;
+  const waiting = items.length - uploading - failed - parsing;
+  const segments = [
+    uploading > 0 ? `上传中 ${uploading}` : null,
+    waiting > 0 ? `等待解析 ${waiting}` : null,
+    parsing > 0 ? `解析中 ${parsing}` : null,
+    failed > 0 ? `失败 ${failed}` : null,
+  ].filter(Boolean);
 
   return (
     <section className="mt-4 rounded-card bg-card p-4 shadow-soft">
@@ -30,7 +52,7 @@ export function UploadQueueList({ items, onRetry }: UploadQueueListProps) {
         aria-live="polite"
         className="mb-3 text-sm font-semibold text-ink"
       >
-        共 {items.length} 份 · 已提交 {done} 份{failed > 0 ? ` · 失败 ${failed} 份` : ""}
+        共 {items.length} 份{segments.length ? ` · ${segments.join(" · ")}` : ""}
       </p>
 
       <ul className="space-y-2">
@@ -46,7 +68,7 @@ export function UploadQueueList({ items, onRetry }: UploadQueueListProps) {
               {item.fileName}
             </span>
             <span className={cn("tabular-nums", item.phase === "error" ? "text-danger" : "text-ink-soft")}>
-              {PHASE_LABELS[item.phase]}
+              {rowStatusLabel(item, parseStatusByDocId)}
             </span>
             <div
               role="progressbar"
