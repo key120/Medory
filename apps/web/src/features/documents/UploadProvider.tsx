@@ -52,7 +52,7 @@ export function UploadProvider({ memberId, children }: { memberId: string | unde
         setOpen(true);
       },
     }),
-    [queue.enqueue, queue.retry, queue.removeItem, queue.items, queue.isUploading]
+    [queue.enqueue, queue.retry, queue.items, queue.isUploading]
   );
 
   return (

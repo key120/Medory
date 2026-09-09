@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MAX_FILE_BYTES } from "@medory/shared";
 
 // pdfjs-dist 是浏览器库（依赖真实 canvas 渲染），jsdom 下不可真跑：整体 mock，
 // 只验证 expandPdfFiles 的编排（路由/文本检测/命名/失败语义）。worker 的 ?url 子路径一并 mock。
@@ -83,6 +84,22 @@ describe("expandPdfFiles", () => {
     expect(res.files).toEqual([]);
     expect(res.failures).toHaveLength(1);
     expect(res.failures[0].fileName).toBe("坏.pdf");
+  });
+
+  it("渲染后体积超过上限 → 整份进 failures、其页不入 files", async () => {
+    getDocumentMock.mockReturnValue({
+      promise: Promise.resolve(fakeDoc({ numPages: 2, textPerPage: "" })),
+    });
+    // 桩：toBlob 返回一个 size 超过上限的假 blob，模拟高清渲染后 jpeg 体积过大。
+    HTMLCanvasElement.prototype.toBlob = function (cb: BlobCallback) {
+      const blob = new Blob(["img"], { type: "image/jpeg" });
+      Object.defineProperty(blob, "size", { value: MAX_FILE_BYTES + 1 });
+      cb(blob);
+    };
+    const res = await expandPdfFiles([pdfFile("大图.pdf")]);
+    expect(res.files).toEqual([]);
+    expect(res.failures).toHaveLength(1);
+    expect(res.failures[0].fileName).toBe("大图.pdf");
   });
 
   it("pdf.js 打不开 → 回退原样进 files", async () => {

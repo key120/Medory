@@ -141,7 +141,11 @@ export function useUploadQueue(memberId: string | undefined) {
   const removeItem = useCallback((localId: string) => {
     if (!mounted.current) return;
     filesRef.current.delete(localId);
-    setItems((current) => current.filter((item) => item.localId !== localId));
+    setItems((current) => {
+      const next = current.filter((item) => item.localId !== localId);
+      // 未知 localId：长度不变则返回原引用，避免一次无意义的重渲
+      return next.length === current.length ? current : next;
+    });
   }, []);
 
   return { enqueue, retry, removeItem, items, isUploading: activeCount > 0 };

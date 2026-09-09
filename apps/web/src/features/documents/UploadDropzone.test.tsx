@@ -102,6 +102,25 @@ describe("UploadDropzone", () => {
     expect(screen.getByRole("alert").textContent).toContain("第 2 页渲染失败");
   });
 
+  it("转换 PDF 期间禁用文件选择，完成后恢复", async () => {
+    // 用可控 deferred 卡住 expandPdfFiles：converting 期间不能再触发一次并发 submit。
+    let resolveExpand!: (value: { files: File[]; failures: never[] }) => void;
+    const deferred = new Promise<{ files: File[]; failures: never[] }>((resolve) => {
+      resolveExpand = resolve;
+    });
+    expandPdfFilesMock.mockReturnValue(deferred);
+    const user = userEvent.setup();
+    render(<UploadDropzone onFiles={vi.fn()} />);
+
+    await user.upload(fileInput(), [fileOf("a.jpg")]);
+
+    await waitFor(() => expect(fileInput().disabled).toBe(true));
+
+    resolveExpand({ files: [fileOf("a.jpg")], failures: [] });
+
+    await waitFor(() => expect(fileInput().disabled).toBe(false));
+  });
+
   it("全部文件都不合法时不回调", async () => {
     const onFiles = vi.fn();
     const user = userEvent.setup({ applyAccept: false });

@@ -77,7 +77,7 @@ export function UploadDropzone({ onFiles, disabled = false }: UploadDropzoneProp
           // 尺寸类在两态间保持一致：拖入只换边框/底色，绝不改尺寸，否则整块会跳动
           "flex min-h-40 cursor-pointer flex-col items-center justify-center gap-3 rounded-card border-2 border-dashed px-6 py-8 transition-colors",
           dragging ? "border-accent bg-green-light/50" : "border-black/15 bg-card hover:border-accent/60",
-          disabled && "cursor-not-allowed opacity-60"
+          (disabled || converting) && "cursor-not-allowed opacity-60"
         )}
       >
         {/* sr-only input：原生 label 关联使点击与键盘 Enter/Space 都能打开选择器 */}
@@ -88,7 +88,7 @@ export function UploadDropzone({ onFiles, disabled = false }: UploadDropzoneProp
           multiple
           accept={ACCEPTED_MIME_TYPES.join(",")}
           aria-label="选择医疗资料文件"
-          disabled={disabled}
+          disabled={disabled || converting}
           onChange={(event) => submit(event.target.files)}
         />
         <Upload className="h-7 w-7 text-brand" aria-hidden />

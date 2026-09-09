@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ParseStatus } from "@medory/shared";
 import { UploadQueueList } from "./UploadQueueList";
 import type { UploadQueueItem } from "./useUploadQueue";
 
@@ -53,20 +54,19 @@ describe("UploadQueueList", () => {
   });
 
   it("已上传项按 parseStatusByDocId 显示解析状态", () => {
-    const map = new Map<import("@medory/shared").ParseStatus | string, import("@medory/shared").ParseStatus>();
-    (map as Map<string, import("@medory/shared").ParseStatus>).set("doc-1", "processing");
+    const map = new Map<string, ParseStatus>([["doc-1", "processing"]]);
     render(
       <UploadQueueList
         items={[item({ phase: "queued", percent: 100, documentId: "doc-1" })]}
         onRetry={vi.fn()}
-        parseStatusByDocId={map as Map<string, import("@medory/shared").ParseStatus>}
+        parseStatusByDocId={map}
       />,
     );
     expect(screen.getByText("解析中")).toBeTruthy();
   });
 
   it("已上传项在 map 里为 pending 时显示等待解析", () => {
-    const map = new Map<string, import("@medory/shared").ParseStatus>([["doc-2", "pending"]]);
+    const map = new Map<string, ParseStatus>([["doc-2", "pending"]]);
     render(
       <UploadQueueList
         items={[item({ phase: "queued", percent: 100, documentId: "doc-2" })]}
@@ -75,6 +75,20 @@ describe("UploadQueueList", () => {
       />,
     );
     expect(screen.getByText("等待解析")).toBeTruthy();
+  });
+
+  it("deleting 状态不计入「等待解析」", () => {
+    const map = new Map<string, ParseStatus>([["doc-3", "deleting"]]);
+    render(
+      <UploadQueueList
+        items={[item({ phase: "queued", percent: 100, documentId: "doc-3" })]}
+        onRetry={vi.fn()}
+        parseStatusByDocId={map}
+      />,
+    );
+    const live = screen.getByTestId("upload-queue-summary");
+    expect(live.textContent).toContain("共 1 份");
+    expect(live.textContent).not.toContain("等待解析");
   });
 
   it("失败行提供重试按钮并回传 localId", async () => {

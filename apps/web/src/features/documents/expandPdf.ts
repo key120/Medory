@@ -1,3 +1,5 @@
+import { MAX_FILE_BYTES } from "@medory/shared";
+
 export interface PdfExpandFailure {
   fileName: string;
   reason: string;
@@ -26,7 +28,11 @@ async function loadPdfjs() {
       const { default: workerUrl } = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
       pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
       return pdfjs;
-    })();
+    })().catch((error) => {
+      // 失败不缓存被拒 promise，允许下次重试，避免一次瞬时 import 失败毒化整个会话
+      pdfjsPromise = null;
+      throw error;
+    });
   }
   return pdfjsPromise;
 }
@@ -70,6 +76,11 @@ async function expandOnePdf(
       canvas.toBlob(resolve, "image/jpeg", JPEG_QUALITY),
     );
     if (!blob) throw new Error(`第 ${n} 页渲染失败`);
+    // 高清渲染后的 jpeg 可能反超单文件上限；超限即视为该页失败，整份落入 failures，
+    // 而不是把一份必被 presign 拒收的文件送进上传队列。
+    if (blob.size > MAX_FILE_BYTES) {
+      throw new Error(`第 ${n} 页渲染后体积超过 ${MAX_FILE_BYTES / (1024 * 1024)}MB`);
+    }
     pages.push(new File([blob], `${base} · 第${n}页.jpg`, { type: "image/jpeg" }));
   }
   return pages;
