@@ -81,7 +81,10 @@ CHAT_MODEL = "deepseek-v4-flash-0731"
 # vision 必须是多模态模型：deepseek-v4-flash 是纯文本模型，传 image_url 时它回
 # "未提供图片"（甚至上游 400）。gemini-2.5-flash 实测 1.9s 正确读图且支持
 # response_format:json_object（vision() 硬编码该约束）。改这里前先用真图验证候选模型能读图。
-VISION_MODEL = "gemini-2.5-flash"
+# 2026-09-09：由 gemini-2.5-flash 换为同族的 gemini-2.5-flash-lite（用户指定，更轻更省）——
+# 待线上真图实测确认能读图；uiuihao 是否支持该名只能线上验证，不认名会数秒内快失败，
+# 届时改回 gemini-2.5-flash 即可。
+VISION_MODEL = "gemini-2.5-flash-lite"
 EMBED_MODEL = "text-embedding-3-small"
 R2_ACCOUNT_ID = "6d91883f86c7acfaabcb1890b73e3d8d"
 R2_BUCKET_NAME = "medory-files"
