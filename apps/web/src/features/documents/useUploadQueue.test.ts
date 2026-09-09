@@ -277,14 +277,15 @@ describe("useUploadQueue", () => {
       documentId,
       error: null,
     });
-    const items = [mk("l1", "d1"), mk("l2", "d2"), mk("l3", "d3"), mk("l4", "d4"), mk("l5", null)];
+    const items = [mk("l1", "d1"), mk("l2", "d2"), mk("l3", "d3"), mk("l4", "d4"), mk("l5", null), mk("l6", "d6")];
     const map = new Map<string, import("@medory/shared").ParseStatus>([
       ["d1", "done"],
       ["d2", "partial"],
       ["d3", "failed"],
       ["d4", "processing"],
+      // d6 刻意不放入 map（模拟已删/列表未重取）——l6 的 documentId 非空但查不到状态
     ]);
-    // done/partial/failed → 入选；processing → 不选；无 documentId → 不选；不在 map（如已删）→ 不选
+    // done/partial/failed → 入选；processing → 不选；无 documentId（l5）→ 不选；documentId 非空但不在 map（l6，如已删）→ 不选
     expect(completedLocalIds(items, map).sort()).toEqual(["l1", "l2", "l3"]);
     expect(completedLocalIds([], map)).toEqual([]);
   });
