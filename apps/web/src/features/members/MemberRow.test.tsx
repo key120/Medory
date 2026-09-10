@@ -361,7 +361,7 @@ describe("MemberRow 会话二级项", () => {
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
   });
 
-  it("会话与健康资料同级左对齐（同一档缩进，不再嵌套一层）", async () => {
+  it("会话与健康资料同级向右缩进 4px，和健康档案形成视觉层级", async () => {
     const user = userEvent.setup();
     renderOne(withBoth);
 
@@ -369,10 +369,11 @@ describe("MemberRow 会话二级项", () => {
 
     const docs = screen.getByRole("link", { name: /健康资料/ });
     const conv = await screen.findByRole("link", { name: "血糖咨询" });
-    // 缩进类必须逐字相同：会话过去是 ml-11（比资料深一档），现在应与资料同为 ml-7
+    // 二级项必须统一为 ml-8（32px）：相对健康档案成员行明确右移 4px，
+    // 也不能让会话与健康资料落在不同层级。
     const indentOf = (el: HTMLElement) =>
       el.className.split(" ").filter((c) => c.startsWith("ml-"));
-    expect(indentOf(docs)).toEqual(["ml-7"]);
+    expect(indentOf(docs)).toEqual(["ml-8"]);
     expect(indentOf(conv)).toEqual(indentOf(docs));
     // 会话不带图标，但必须留一个与「健康资料」图标等宽的占位，文字左边缘才对齐。
     // jsdom 没有布局引擎，只能按结构断言：占位是首个子元素、与图标同为 h-4 w-4。

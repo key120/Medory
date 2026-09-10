@@ -53,7 +53,7 @@ describe("UploadQueueList", () => {
     expect(document.querySelectorAll("[aria-live]").length).toBe(1);
   });
 
-  it("已上传项按 parseStatusByDocId 显示解析状态", () => {
+  it("已上传项处于解析中时不显示解析状态", () => {
     const map = new Map<string, ParseStatus>([["doc-1", "processing"]]);
     render(
       <UploadQueueList
@@ -62,7 +62,8 @@ describe("UploadQueueList", () => {
         parseStatusByDocId={map}
       />,
     );
-    expect(screen.getByText("解析中")).toBeTruthy();
+    expect(screen.queryByText("解析中")).toBeNull();
+    expect(screen.getByTestId("upload-queue-summary").textContent).not.toContain("解析中");
   });
 
   it("已上传项在 map 里为 pending 时显示等待解析", () => {

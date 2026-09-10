@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, useMatch } from "react-router-dom";
-import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { MoreHorizontal, TextCursorInput, Trash2 } from "lucide-react";
 import type { ConversationSummary } from "@medory/shared";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -51,7 +51,7 @@ function ConversationBullet() {
 }
 
 /**
- * 侧栏里的单个会话项。与「健康资料」同层：ml-7 + 一个与图标等宽的小圆圈标记，
+ * 侧栏里的单个会话项。与「健康资料」同层：ml-8 + 一个与图标等宽的小圆圈标记，
  * 让会话标题与带图标的兄弟项文字左对齐（同 MemberRow 里无子目录成员行的占位思路）。
  *
  * 重命名走行内编辑：Enter 或失焦保存，Escape 放弃。删除带确认对话框——会话行
@@ -124,7 +124,7 @@ export function ConversationRow({ memberId, conversation, onNavigate }: Conversa
     return (
       // 编辑态没有 NavLink 的颜色类，显式给 text-ink：正在改名的会话必然是用户
       // 当前操作的那个，圆圈（border-current）应当拿到与选中态相同的深度。
-      <div className="ml-7 flex items-center gap-2 px-2 py-2 text-ink">
+      <div className="ml-8 flex items-center gap-2 px-2 py-2 text-ink">
         <ConversationBullet />
         <input
           ref={inputRef}
@@ -160,7 +160,7 @@ export function ConversationRow({ memberId, conversation, onNavigate }: Conversa
             // 函数会被 toString() 成源码，整行样式当场失效。选中态因此改由 useMatch 判定。
             className={cn(
               // py-2 与成员行/健康资料同高（36px），二级项不再比父级矮一档
-              "ml-7 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
+              "ml-8 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
               isActive && "bg-black/5 text-ink hover:bg-black/[0.08]"
             )}
           >
@@ -202,7 +202,7 @@ export function ConversationRow({ memberId, conversation, onNavigate }: Conversa
                 startEditing();
               }}
             >
-              <Pencil className="h-4 w-4" />
+              <TextCursorInput className="h-4 w-4" />
               重命名
             </DropdownMenuItem>
             <DropdownMenuItem

@@ -71,6 +71,15 @@ describe("ConversationRow", () => {
     expect(bullet!.className).toContain("border-current");
   });
 
+  it("重命名菜单项用文本光标图标，而非与成员编辑重复的 Pencil", async () => {
+    await openMenu();
+
+    const rename = screen.getByRole("menuitem", { name: "重命名" });
+    const icon = rename.querySelector("svg");
+    expect(icon?.getAttribute("class")).toContain("lucide-text-cursor-input");
+    expect(icon?.getAttribute("class")).not.toContain("lucide-pencil");
+  });
+
   it("菜单只提供重命名与删除两项", async () => {
     await openMenu();
 

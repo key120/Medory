@@ -84,9 +84,9 @@ describe("UploadProvider", () => {
     // Radix 判为"点击外部"而立即关闭弹窗，故 add 必须早于 open——队列状态与弹窗开合无关。
     await user.click(screen.getByText("add"));
     await user.click(screen.getByText("open"));
-    // 上传完成、文档 processing → 行在，显示「解析中」（等待上传阶段推进到 queued）
-    await waitFor(() => expect(screen.getByText("解析中")).toBeTruthy());
-    expect(screen.getByText("a.jpg")).toBeTruthy();
+    // 上传完成、文档 processing → 行仍在，但 processing 文案按产品要求隐藏
+    await waitFor(() => expect(screen.getByText("a.jpg")).toBeTruthy());
+    expect(screen.queryByText("解析中")).toBeNull();
 
     // 文档转 done → effect 调 removeItem → 行消失
     useDocumentsMock.mockReturnValue(docs("done"));

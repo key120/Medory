@@ -150,7 +150,7 @@ export function MemberRow({
                 className={({ isActive }) =>
                   cn(
                     // py-2 与成员行同高（36px）：二级项过去是 py-1.5 的 32px，比父级矮一档
-                    "ml-7 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
+                    "ml-8 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-ink-soft transition-colors hover:bg-black/5 hover:text-ink",
                     isActive && "bg-black/5 text-ink hover:bg-black/[0.08]"
                   )
                 }
@@ -164,7 +164,7 @@ export function MemberRow({
             )}
 
             {/* 会话没有分组标题也没有索引页：每个会话直接作为二级项列在「健康资料」
-                旁边（同 ml-7、文字左边缘对齐），少一层纯装饰的目录。会话自身不带图标，
+                旁边（同 ml-8、文字左边缘对齐），少一层纯装饰的目录。会话自身不带图标，
                 重命名/删除与截断气泡都收在 ConversationRow 里。 */}
             {hasConversations &&
               conversations.map((conv) => (

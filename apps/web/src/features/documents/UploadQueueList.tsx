@@ -21,11 +21,11 @@ const PHASE_LABELS: Record<UploadQueueItem["phase"], string> = {
 
 const UPLOADING_PHASES = new Set<UploadQueueItem["phase"]>(["preparing", "uploading", "completing"]);
 
-/** 行状态文案：上传阶段用 PHASE_LABELS；已上传项优先用文档解析状态（等待解析/解析中）。 */
+/** 行状态文案：上传阶段用 PHASE_LABELS；processing 留空，其余解析状态照常显示。 */
 function rowStatusLabel(item: UploadQueueItem, parseStatusByDocId: Map<string, ParseStatus>): string {
   if (item.phase === "error" || UPLOADING_PHASES.has(item.phase)) return PHASE_LABELS[item.phase];
   const status = item.documentId != null ? parseStatusByDocId.get(item.documentId) : undefined;
-  return status ? PARSE_STATUS_LABELS[status] : PHASE_LABELS[item.phase];
+  return status === "processing" ? "" : status ? PARSE_STATUS_LABELS[status] : PHASE_LABELS[item.phase];
 }
 
 export function UploadQueueList({ items, onRetry, parseStatusByDocId = new Map() }: UploadQueueListProps) {
@@ -33,9 +33,6 @@ export function UploadQueueList({ items, onRetry, parseStatusByDocId = new Map()
 
   const uploading = items.filter((i) => UPLOADING_PHASES.has(i.phase)).length;
   const failed = items.filter((i) => i.phase === "error").length;
-  const parsing = items.filter(
-    (i) => i.documentId != null && parseStatusByDocId.get(i.documentId) === "processing",
-  ).length;
   // 显式计「等待解析」：已上传（非上传中/失败）且其文档解析状态为 pending 或尚未在 map 中出现。
   // 减法兜底会把 deleting/done/partial 等误算进来（尤其 deleting 罕见残留时会谎报「等待解析」）。
   const waiting = items.filter((i) => {
@@ -46,7 +43,6 @@ export function UploadQueueList({ items, onRetry, parseStatusByDocId = new Map()
   const segments = [
     uploading > 0 ? `上传中 ${uploading}` : null,
     waiting > 0 ? `等待解析 ${waiting}` : null,
-    parsing > 0 ? `解析中 ${parsing}` : null,
     failed > 0 ? `失败 ${failed}` : null,
   ].filter(Boolean);
 
