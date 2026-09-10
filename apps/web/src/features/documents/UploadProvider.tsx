@@ -33,7 +33,8 @@ export function UploadProvider({ memberId, children }: { memberId: string | unde
     () => new Map<string, ParseStatus>(documents.map((doc) => [doc.id, doc.parse_status])),
     [documents],
   );
-  // 某项对应文档进入解析终态（done/partial/failed）即移除（先完成先消失）。
+  // 某项对应文档一旦进入解析阶段（processing）或任一终态（done/partial/failed）即移除
+  // （先完成先消失）——「解析中」进度归资料卡片，不在上传弹窗里占位；仅 pending 仍留在弹窗。
   // removeItem 稳定；items 或 map 变化时重算并逐个移除。
   useEffect(() => {
     for (const localId of completedLocalIds(queue.items, parseStatusByDocId)) {

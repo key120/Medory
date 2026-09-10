@@ -58,8 +58,8 @@ function renderProvider() {
 beforeEach(() => {
   uploadFileMock.mockReset();
   // 模拟"上传完成、已提交解析队列"：把阶段推进到 queued（真实 uploadFile 结尾就是它），
-  // 此后行文案由文档解析状态接管（UploadQueueList 的 rowStatusLabel）。裸 mockResolvedValue
-  // 会让阶段停在 preparing、行永远显示"准备中"，测不到"解析中"。
+  // 此后行的去留/文案由文档解析状态接管。裸 mockResolvedValue 会让阶段停在 preparing、
+  // 行永远显示"准备中"，测不到解析状态的分支。
   uploadFileMock.mockImplementation(async (_memberId, _file, onProgress) => {
     onProgress("queued", 100);
     return { documentId: "doc-a", duplicate: false, duplicateStatus: null };
@@ -75,18 +75,43 @@ afterEach(() => {
 });
 
 describe("UploadProvider", () => {
-  it("文档进入 done 时对应上传项被移除", async () => {
+  it("文档进入 processing 时对应上传项整行消失", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderProvider();
+    await user.click(screen.getByText("add"));
+    await user.click(screen.getByText("open"));
+
+    // 上传完成、文档转 processing ⇒ 该行不再在弹窗里占位（用户裁定：解析进度归资料卡片）
+    await waitFor(() => expect(screen.queryByText("a.jpg")).toBeNull());
+    expect(screen.queryByText("解析中")).toBeNull();
+  });
+
+  it("文档仍是 pending 时保留该行并显示等待解析", async () => {
+    useDocumentsMock.mockReturnValue(docs("pending"));
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderProvider();
+    await user.click(screen.getByText("add"));
+    await user.click(screen.getByText("open"));
+
+    // pending 仍属「提交是否成功」的可观察窗口，必须留着
+    await waitFor(() => expect(screen.getByText("a.jpg")).toBeTruthy());
+    expect(screen.getByText("等待解析")).toBeTruthy();
+  });
+
+  it("文档从留在弹窗的状态进入 done 时对应上传项被移除", async () => {
     // pointerEventsCheck 关闭：弹窗打开时 Radix 会给 <body> 加 pointer-events:none，
     // 而 open/add 触发按钮是弹窗的兄弟节点（在弹窗外），否则 userEvent 会判为不可点。
+    // 用 pending 起步：这是当前唯一「已上传但仍留在弹窗」的解析状态（processing 起已整行移除）。
+    useDocumentsMock.mockReturnValue(docs("pending"));
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     renderProvider();
     // 次序：先入队（弹窗关闭时），再打开查看。模态弹窗打开时点击弹窗外的按钮会被
     // Radix 判为"点击外部"而立即关闭弹窗，故 add 必须早于 open——队列状态与弹窗开合无关。
     await user.click(screen.getByText("add"));
     await user.click(screen.getByText("open"));
-    // 上传完成、文档 processing → 行仍在，但 processing 文案按产品要求隐藏
+    // 上传完成、文档 pending → 行仍在，显示「等待解析」
     await waitFor(() => expect(screen.getByText("a.jpg")).toBeTruthy());
-    expect(screen.queryByText("解析中")).toBeNull();
+    expect(screen.getByText("等待解析")).toBeTruthy();
 
     // 文档转 done → effect 调 removeItem → 行消失
     useDocumentsMock.mockReturnValue(docs("done"));
@@ -98,7 +123,7 @@ describe("UploadProvider", () => {
   });
 
   it("再次打开弹窗不清空在途项（不再 reset）", async () => {
-    useDocumentsMock.mockReturnValue(docs("processing"));
+    useDocumentsMock.mockReturnValue(docs("pending"));
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     renderProvider();
     await user.click(screen.getByText("add"));

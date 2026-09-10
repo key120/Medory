@@ -22,10 +22,21 @@ interface QueueTask {
   file: File;
 }
 
-const PARSE_TERMINAL: ReadonlySet<ParseStatus> = new Set<ParseStatus>(["done", "partial", "failed"]);
+/**
+ * 「上传弹窗不再需要跟踪」的解析状态。除三个终态外，**`processing` 也在内**：
+ * 用户裁定「解析中」不该在上传弹窗里占位——上传这件事已经完成，解析进度由
+ * 资料卡片的状态徽章承载。只有 `pending`（已提交、尚未被 consumer 认领）还留在
+ * 弹窗里显示「等待解析」，因为那一段仍属于「提交是否成功」的可观察窗口。
+ */
+const PARSE_SETTLED: ReadonlySet<ParseStatus> = new Set<ParseStatus>([
+  "processing",
+  "done",
+  "partial",
+  "failed",
+]);
 
 /**
- * 挑出「已上传（有 documentId）且其文档已进入解析终态」的项的 localId。
+ * 挑出「已上传（有 documentId）且其文档已不需要在弹窗里跟踪」的项的 localId。
  * 上传失败项 documentId 为 null，天然不入选（保留带重试）；文档尚未出现在 map 中
  * （刚上传、列表未重取）也不入选（仍进行中）。纯函数，供 UploadProvider 的移除 effect 使用。
  */
@@ -37,7 +48,7 @@ export function completedLocalIds(
   for (const item of items) {
     if (item.documentId === null) continue;
     const status = parseStatusByDocId.get(item.documentId);
-    if (status !== undefined && PARSE_TERMINAL.has(status)) out.push(item.localId);
+    if (status !== undefined && PARSE_SETTLED.has(status)) out.push(item.localId);
   }
   return out;
 }

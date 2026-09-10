@@ -21,11 +21,15 @@ const PHASE_LABELS: Record<UploadQueueItem["phase"], string> = {
 
 const UPLOADING_PHASES = new Set<UploadQueueItem["phase"]>(["preparing", "uploading", "completing"]);
 
-/** 行状态文案：上传阶段用 PHASE_LABELS；processing 留空，其余解析状态照常显示。 */
+/**
+ * 行状态文案：上传阶段用 PHASE_LABELS；已上传项用文档解析状态。
+ * 进入 `processing` 的项由 UploadProvider 的移除 effect 整行摘掉（见 `PARSE_SETTLED`），
+ * 所以这里不需要为它做文案特判——那样会留下一个空文案的残留行。
+ */
 function rowStatusLabel(item: UploadQueueItem, parseStatusByDocId: Map<string, ParseStatus>): string {
   if (item.phase === "error" || UPLOADING_PHASES.has(item.phase)) return PHASE_LABELS[item.phase];
   const status = item.documentId != null ? parseStatusByDocId.get(item.documentId) : undefined;
-  return status === "processing" ? "" : status ? PARSE_STATUS_LABELS[status] : PHASE_LABELS[item.phase];
+  return status ? PARSE_STATUS_LABELS[status] : PHASE_LABELS[item.phase];
 }
 
 export function UploadQueueList({ items, onRetry, parseStatusByDocId = new Map() }: UploadQueueListProps) {

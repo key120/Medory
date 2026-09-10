@@ -227,7 +227,7 @@ describe("useUploadQueue", () => {
     expect(uploadFileMock).not.toHaveBeenCalled();
   });
 
-  it("completedLocalIds 只挑出文档已进终态的项", () => {
+  it("completedLocalIds 挑出文档已不需在弹窗跟踪的项（含 processing）", () => {
     const mk = (localId: string, documentId: string | null): UploadQueueItem => ({
       localId,
       fileName: `${localId}.jpg`,
@@ -236,16 +236,29 @@ describe("useUploadQueue", () => {
       documentId,
       error: null,
     });
-    const items = [mk("l1", "d1"), mk("l2", "d2"), mk("l3", "d3"), mk("l4", "d4"), mk("l5", null), mk("l6", "d6")];
+    const items = [
+      mk("l1", "d1"),
+      mk("l2", "d2"),
+      mk("l3", "d3"),
+      mk("l4", "d4"),
+      mk("l5", null),
+      mk("l6", "d6"),
+      mk("l7", "d7"),
+      mk("l8", "d8"),
+    ];
     const map = new Map<string, import("@medory/shared").ParseStatus>([
       ["d1", "done"],
       ["d2", "partial"],
       ["d3", "failed"],
       ["d4", "processing"],
+      ["d7", "pending"],
+      ["d8", "deleting"],
       // d6 刻意不放入 map（模拟已删/列表未重取）——l6 的 documentId 非空但查不到状态
     ]);
-    // done/partial/failed → 入选；processing → 不选；无 documentId（l5）→ 不选；documentId 非空但不在 map（l6，如已删）→ 不选
-    expect(completedLocalIds(items, map).sort()).toEqual(["l1", "l2", "l3"]);
+    // done/partial/failed/processing → 入选（processing 起也不再在弹窗里占位）；
+    // pending（d7，仍在「提交是否成功」窗口内）→ 不选；deleting（d8）→ 不选；
+    // 无 documentId（l5）→ 不选；documentId 非空但不在 map（l6，如已删）→ 不选
+    expect(completedLocalIds(items, map).sort()).toEqual(["l1", "l2", "l3", "l4"]);
     expect(completedLocalIds([], map)).toEqual([]);
   });
 });

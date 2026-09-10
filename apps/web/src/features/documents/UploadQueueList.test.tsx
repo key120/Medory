@@ -53,7 +53,7 @@ describe("UploadQueueList", () => {
     expect(document.querySelectorAll("[aria-live]").length).toBe(1);
   });
 
-  it("已上传项处于解析中时不显示解析状态", () => {
+  it("摘要不再统计「解析中」（processing 项由 provider 整行移除）", () => {
     const map = new Map<string, ParseStatus>([["doc-1", "processing"]]);
     render(
       <UploadQueueList
@@ -62,7 +62,6 @@ describe("UploadQueueList", () => {
         parseStatusByDocId={map}
       />,
     );
-    expect(screen.queryByText("解析中")).toBeNull();
     expect(screen.getByTestId("upload-queue-summary").textContent).not.toContain("解析中");
   });
 
