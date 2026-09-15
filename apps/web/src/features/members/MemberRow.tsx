@@ -97,7 +97,9 @@ export function MemberRow({
           className={cn(
             // 成员名是侧栏的主导航项，用主文本色（与「编辑/删除」菜单项同一档）；
             // 二级项与计数徽标才降到 ink-soft / black-40，层级靠这三档拉开。
-            "flex min-w-0 flex-1 select-none items-center gap-2 rounded-lg px-2 py-2 pr-9 text-sm text-ink transition-colors hover:bg-black/5",
+            // pl-1（4px）与展开箭头的 ml-1 对齐：箭头与成员名之间的留白即 4px，
+            // 不再是 px-2 的 8px（用户 2026-09-15 截图标注收紧）。
+            "flex min-w-0 flex-1 select-none items-center gap-2 rounded-lg pl-1 py-2 pr-9 text-sm text-ink transition-colors hover:bg-black/5",
             // 选中态与 hover 同色，所以选中项自己的 hover 要再深一档，
             // 否则鼠标停在当前项上没有任何反馈。cn/tailwind-merge 负责让
             // 这里的 hover 覆盖上一行的 hover。
