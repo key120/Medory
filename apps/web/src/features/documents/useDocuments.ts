@@ -73,3 +73,23 @@ export function useReparseDocument(memberId: string | undefined) {
     },
   });
 }
+
+/**
+ * 批量下载选中文档：POST 文档 id 列表，服务端打包回 zip，浏览器侧经临时
+ * object URL 触发保存为「健康资料.zip」，随即释放 URL。纯副作用、不改任何缓存。
+ */
+export function useBatchDownloadDocuments(memberId: string | undefined) {
+  return useMutation({
+    mutationFn: async (documentIds: string[]) => {
+      const blob = await api.postForBlob(`/api/members/${memberId}/documents/download`, {
+        document_ids: documentIds,
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "健康资料.zip";
+      anchor.click();
+      URL.revokeObjectURL(url);
+    },
+  });
+}

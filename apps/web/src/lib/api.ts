@@ -30,6 +30,21 @@ export const api = {
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
   patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),
   del: <T>(path: string) => request<T>("DELETE", path),
+  /**
+   * POST 后取二进制响应体（如批量下载返回的 zip）。与 request() 同样的同域凭证
+   * 语义，但不解析 JSON——非 2xx 仍按 ApiError 抛出（此处错误体是普通 JSON，
+   * 不是我们要的 blob，故只带稳定 HTTP_<码>，不去读体避免污染下载流程）。
+   */
+  async postForBlob(path: string, body: unknown): Promise<Blob> {
+    const res = await fetch(path, {
+      method: "POST",
+      credentials: "include", // 同域 httpOnly Cookie 随请求带上
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new ApiError(res.status, `HTTP_${res.status}`);
+    return res.blob();
+  },
 };
 
 /**
