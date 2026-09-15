@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { zipSync } from "fflate";
 import type { AppEnv, Env } from "../types";
 import type {
   CompleteResponse,
@@ -9,7 +10,7 @@ import type {
   ParseStatus,
   PresignResponse,
 } from "@medory/shared";
-import { normalizeDocType, presignRequestSchema } from "@medory/shared";
+import { batchDownloadRequestSchema, normalizeDocType, presignRequestSchema } from "@medory/shared";
 import {
   buildR2Key,
   computeSha256Hex,
@@ -281,6 +282,64 @@ documents.get("/", requireMemberAccess, async (c) => {
     .bind(c.get("memberId"), c.get("userId"))
     .all<DocumentRow>();
   return c.json(rows.results.map(rowToSummary), 200);
+});
+
+// ---- 批量下载：把所选文档打包成 zip。逐个三重作用域取 r2_key，越界 id 跳过（fail-closed）。 ----
+// 注册在 GET "/" 之后、GET "/:docId" 之前——否则 POST "/download" 的路径段会被通配详情吞掉。
+const BATCH_DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024; // 100MB：Worker 128MB 上限下的保守预算
+
+documents.post("/download", requireMemberAccess, async (c) => {
+  const parsed = batchDownloadRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: "VALIDATION", details: parsed.error.flatten() }, 400);
+
+  const memberId = c.get("memberId");
+  const userId = c.get("userId");
+
+  type Row = { r2_key: string; file_name: string; size_bytes: number };
+  const rows: Row[] = [];
+  let totalBytes = 0;
+  for (const id of parsed.data.document_ids) {
+    const row = await c.env.DB.prepare(
+      "SELECT r2_key, file_name, size_bytes FROM documents WHERE id=? AND member_id=? AND user_id=?"
+    )
+      .bind(id, memberId, userId)
+      .first<Row>();
+    if (!row) continue; // 越界/不存在的 id：静默跳过，绝不泄露他人文件
+    totalBytes += row.size_bytes;
+    if (totalBytes > BATCH_DOWNLOAD_MAX_BYTES) return c.json({ error: "BATCH_TOO_LARGE" }, 400);
+    rows.push(row);
+  }
+  if (rows.length === 0) return c.json({ error: "NOT_FOUND" }, 404);
+
+  // zip 内文件名去重：同名追加 -2/-3…（seed 文档都叫 "报告.jpg"，两份 ⇒ 报告.jpg + 报告-2.jpg）。
+  const seen = new Map<string, number>();
+  const entries: Record<string, Uint8Array> = {};
+  for (const row of rows) {
+    const object = await c.env.BUCKET.get(row.r2_key);
+    if (!object) continue; // R2 缺件（删除竞态等）：跳过，不让整批失败
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    let name = row.file_name;
+    const prior = seen.get(row.file_name);
+    if (prior) {
+      const dot = row.file_name.lastIndexOf(".");
+      const stem = dot > 0 ? row.file_name.slice(0, dot) : row.file_name;
+      const ext = dot > 0 ? row.file_name.slice(dot) : "";
+      name = `${stem}-${prior + 1}${ext}`;
+      seen.set(row.file_name, prior + 1);
+    } else {
+      seen.set(row.file_name, 1);
+    }
+    entries[name] = bytes;
+  }
+
+  const zipped = zipSync(entries);
+  return new Response(zipped, {
+    status: 200,
+    headers: {
+      "content-type": "application/zip",
+      "content-disposition": `attachment; filename="download.zip"; filename*=UTF-8''${encodeURIComponent("健康资料.zip")}`,
+    },
+  });
 });
 
 // ---- 详情：概要 + 全文 + payload + facts ----

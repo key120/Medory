@@ -1,5 +1,6 @@
 import { env, applyD1Migrations } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { unzipSync } from "fflate";
 import { app } from "../../src/index";
 import { computeSha256Hex } from "../../src/services/storage";
 import { createMemberFor, registerUser, seedPendingDocument } from "../helpers";
@@ -687,5 +688,87 @@ describe("成员列表 document_count", () => {
     expect(withDocs?.document_count).toBe(2);
     expect(withDocs?.conversation_count).toBe(0);
     expect(empty?.document_count).toBe(0);
+  });
+});
+
+// ============ 批量下载：打包 zip，逐 id 三重作用域取原件 ============
+describe("batch download", () => {
+  it("packs selected documents into a zip", async () => {
+    const u = await registerUser(app, env, "z1@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const d1 = await seedPendingDocument(env, u.userId, m, "z-doc-1", "z1".padEnd(64, "0"));
+    const d2 = await seedPendingDocument(env, u.userId, m, "z-doc-2", "z2".padEnd(64, "0"));
+
+    const res = await app.request(
+      `${docsBase(m)}/download`,
+      {
+        method: "POST",
+        headers: { cookie: u.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ document_ids: [d1.id, d2.id] }),
+      },
+      env
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/zip");
+    expect(res.headers.get("content-disposition")).toContain("%E5%81%A5%E5%BA%B7%E8%B5%84%E6%96%99"); // 健康资料 URL 编码
+    const files = Object.keys(unzipSync(new Uint8Array(await res.arrayBuffer())));
+    expect(files).toHaveLength(2);
+  });
+
+  it("skips ids belonging to other members", async () => {
+    const u = await registerUser(app, env, "z2@example.com");
+    const m1 = await createMemberFor(app, env, u.cookie, "甲");
+    const m2 = await createMemberFor(app, env, u.cookie, "乙");
+    const mine = await seedPendingDocument(env, u.userId, m1, "z-mine", "za".padEnd(64, "0"));
+    const other = await seedPendingDocument(env, u.userId, m2, "z-other", "zb".padEnd(64, "0"));
+
+    const res = await app.request(
+      `${docsBase(m1)}/download`,
+      {
+        method: "POST",
+        headers: { cookie: u.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ document_ids: [mine.id, other.id] }),
+      },
+      env
+    );
+    expect(res.status).toBe(200);
+    const files = Object.keys(unzipSync(new Uint8Array(await res.arrayBuffer())));
+    expect(files).toHaveLength(1); // 只 m1 的那份；m2 的被三重作用域过滤
+  });
+
+  it("empty document_ids returns 400", async () => {
+    const u = await registerUser(app, env, "z3@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const res = await app.request(
+      `${docsBase(m)}/download`,
+      {
+        method: "POST",
+        headers: { cookie: u.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ document_ids: [] }),
+      },
+      env
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it("total size over budget returns 400 BATCH_TOO_LARGE", async () => {
+    const u = await registerUser(app, env, "z4@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "z-big", "zc".padEnd(64, "0"));
+    await env.DB.prepare("UPDATE documents SET size_bytes=? WHERE id=?")
+      .bind(200 * 1024 * 1024, doc.id)
+      .run();
+
+    const res = await app.request(
+      `${docsBase(m)}/download`,
+      {
+        method: "POST",
+        headers: { cookie: u.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ document_ids: [doc.id] }),
+      },
+      env
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "BATCH_TOO_LARGE" });
   });
 });
