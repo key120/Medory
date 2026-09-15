@@ -328,7 +328,7 @@ documents.get("/:docId/file", requireMemberAccess, requireDocumentAccess, async 
   return c.redirect(await presignGet(c.env, row.r2_key), 302);
 });
 
-// ---- reparse：仅 failed/partial 可重解析，原子占用后入队 ----
+// ---- reparse：failed/partial/done 均可重解析（done 用于批量重解析），原子占用后入队 ----
 documents.post("/:docId/reparse", requireMemberAccess, requireDocumentAccess, async (c) => {
   const documentId = c.get("docId");
   const memberId = c.get("memberId");
@@ -339,14 +339,14 @@ documents.post("/:docId/reparse", requireMemberAccess, requireDocumentAccess, as
     .bind(documentId, memberId, userId)
     .first<{ parse_status: ParseStatus }>();
   if (!row) return c.json({ error: "NOT_FOUND" }, 404);
-  if (row.parse_status !== "failed" && row.parse_status !== "partial") {
+  if (row.parse_status !== "failed" && row.parse_status !== "partial" && row.parse_status !== "done") {
     return c.json({ error: "REPARSE_NOT_ALLOWED" }, 409);
   }
   const claimed = await c.env.DB.prepare(
     `UPDATE documents
      SET parse_status = 'processing', parse_error = NULL, parse_generation=parse_generation+1
      WHERE id = ? AND member_id = ? AND user_id = ?
-       AND parse_status IN ('failed', 'partial') AND deletion_requested=0
+       AND parse_status IN ('failed', 'partial', 'done') AND deletion_requested=0
      RETURNING parse_generation`
   )
     .bind(documentId, memberId, userId)

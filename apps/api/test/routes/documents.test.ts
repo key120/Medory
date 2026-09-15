@@ -538,6 +538,39 @@ describe("reparse", () => {
     expect(await res.json()).toEqual({ error: "REPARSE_NOT_ALLOWED" });
     expect(sendSpy).not.toHaveBeenCalled();
   });
+
+  it("done document reparse returns 202 and enqueues once", async () => {
+    const u = await registerUser(app, env, "r3@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "rp-3", "rz".padEnd(64, "0"));
+    await env.DB.prepare("UPDATE documents SET parse_status='done' WHERE id=?").bind(doc.id).run();
+
+    const sendSpy = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(
+      `${docsBase(m)}/${doc.id}/reparse`,
+      { method: "POST", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(202);
+    expect((await rowById(doc.id))?.parse_status).toBe("processing");
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("processing document reparse still 409", async () => {
+    const u = await registerUser(app, env, "r4@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "rp-4", "rw".padEnd(64, "0"));
+    await env.DB.prepare("UPDATE documents SET parse_status='processing' WHERE id=?").bind(doc.id).run();
+
+    const sendSpy = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(
+      `${docsBase(m)}/${doc.id}/reparse`,
+      { method: "POST", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(409);
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
 });
 
 // ============ Step 5：delete + finalizeDeletion ============
