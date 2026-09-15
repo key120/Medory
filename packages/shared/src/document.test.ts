@@ -8,6 +8,7 @@ import {
   docTypePayloadSchemas,
   normalizeDocType,
   MAX_FILE_BYTES,
+  batchDownloadRequestSchema,
 } from "./document";
 
 describe("presignRequestSchema", () => {
@@ -152,5 +153,25 @@ describe("normalizeDocType", () => {
   it("null/undefined 归为 other", () => {
     expect(normalizeDocType(null)).toBe("other");
     expect(normalizeDocType(undefined)).toBe("other");
+  });
+});
+
+describe("batchDownloadRequestSchema", () => {
+  it("接受非空 document_ids 数组", () => {
+    const parsed = batchDownloadRequestSchema.parse({ document_ids: ["a", "b"] });
+    expect(parsed.document_ids).toEqual(["a", "b"]);
+  });
+
+  it("空数组被拒绝", () => {
+    expect(batchDownloadRequestSchema.safeParse({ document_ids: [] }).success).toBe(false);
+  });
+
+  it("超过 100 项被拒绝", () => {
+    const ids = Array.from({ length: 101 }, (_, i) => `id-${i}`);
+    expect(batchDownloadRequestSchema.safeParse({ document_ids: ids }).success).toBe(false);
+  });
+
+  it("含空字符串项被拒绝", () => {
+    expect(batchDownloadRequestSchema.safeParse({ document_ids: ["a", ""] }).success).toBe(false);
   });
 });

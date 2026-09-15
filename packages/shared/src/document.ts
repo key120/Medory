@@ -304,3 +304,9 @@ export function normalizeDocType(raw: string | null | undefined): DocType {
   const hit = (DOC_TYPES as readonly string[]).includes(raw);
   return hit ? (raw as DocType) : "other";
 }
+
+/** 批量下载请求：一组文档 id，服务端打包成 zip。上限 100 防滥用。 */
+export const batchDownloadRequestSchema = z.object({
+  document_ids: z.array(z.string().min(1)).min(1).max(100),
+});
+export type BatchDownloadRequest = z.infer<typeof batchDownloadRequestSchema>;
