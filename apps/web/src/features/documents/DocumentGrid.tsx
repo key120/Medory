@@ -1,8 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DocumentSummary } from "@medory/shared";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { DocumentCard } from "./DocumentCard";
+import { useBatchDownloadDocuments, useDeleteDocument, useReparseDocument } from "./useDocuments";
 
 type SortMode = "upload-time" | "visit-time" | "institution-visit-time";
 
@@ -122,6 +124,15 @@ function groupedDocuments(documents: DocumentSummary[], sort: GroupedSortMode): 
 export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps) {
   const [sort, setSort] = useState<SortMode>("upload-time");
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [hint, setHint] = useState<string | null>(null);
+
+  const reparse = useReparseDocument(memberId);
+  const remove = useDeleteDocument(memberId);
+  const download = useBatchDownloadDocuments(memberId);
+  // 删除 mutation 在 Task 7 接确认框时启用；先挂载保持三个操作的依赖形态一致
+  void remove;
 
   const uploaded = useMemo(() => [...documents].sort(byUploadTimeDesc), [documents]);
   const groups = useMemo(
@@ -139,6 +150,74 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
     });
   }
 
+  function toggleSelect(id: string) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleGroupSelect(groupDocs: DocumentSummary[]) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      const allSelected = groupDocs.every((document) => next.has(document.id));
+      for (const document of groupDocs) {
+        if (allSelected) next.delete(document.id);
+        else next.add(document.id);
+      }
+      return next;
+    });
+  }
+
+  /** 空选门禁：空选时提示并拦截，有选时清掉旧提示放行。 */
+  function requireSelection(): boolean {
+    if (selectedIds.size === 0) {
+      setHint("请先勾选资料文件");
+      return false;
+    }
+    setHint(null);
+    return true;
+  }
+
+  async function handleParse() {
+    if (!requireSelection()) return;
+    let failed = 0;
+    for (const id of selectedIds) {
+      try {
+        await reparse.mutateAsync(id);
+      } catch {
+        failed += 1;
+      }
+    }
+    const succeeded = selectedIds.size - failed;
+    setHint(failed === 0 ? null : `已重新解析 ${succeeded} 份，${failed} 份失败`);
+  }
+
+  async function handleDownload() {
+    if (!requireSelection()) return;
+    try {
+      await download.mutateAsync([...selectedIds]);
+    } catch {
+      setHint("下载失败，请重试");
+    }
+  }
+
+  function handleDeleteClick() {
+    if (!requireSelection()) return;
+    // 确认框与批量删除在后续任务接入
+  }
+
+  /** 进入/退出批量管理；退出时清空选择与提示（进入时保持当前排序与分组结构）。 */
+  function toggleBatchMode(checked: boolean) {
+    setBatchMode(checked);
+    if (!checked) {
+      setSelectedIds(new Set());
+      setHint(null);
+    }
+  }
+
   if (documents.length === 0) {
     // 空态不套卡片边框：避免出现「空卡片里再套空卡片」的观感
     return (
@@ -152,21 +231,58 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
   return (
     <div>
       <div className="mb-4 flex items-center justify-between gap-3">
-        <p className="text-sm text-ink-soft">共 {documents.length} 份资料</p>
-        <div className="inline-flex rounded-pill bg-black/5 p-0.5" role="group" aria-label="资料排序方式">
-          <SortButton active={sort === "upload-time"} onClick={() => setSort("upload-time")} label="按上传时间排序" text="上传时间" />
-          <SortButton active={sort === "visit-time"} onClick={() => setSort("visit-time")} label="按就诊时间排序" text="就诊时间" />
-          <SortButton
-            active={sort === "institution-visit-time"}
-            onClick={() => setSort("institution-visit-time")}
-            label="按机构&就诊时间排序"
-            text="机构&就诊时间"
-          />
-        </div>
+        <p className="text-sm text-ink-soft">{batchMode ? `已选 ${selectedIds.size} 份` : `共 ${documents.length} 份资料`}</p>
+        {batchMode ? (
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="ghost" onClick={handleParse}>解析</Button>
+            <Button type="button" variant="ghost" onClick={handleDownload}>下载</Button>
+            <Button type="button" variant="ghost" className="text-danger" onClick={handleDeleteClick}>删除</Button>
+            <label className="ml-2 flex items-center gap-1.5 text-sm text-ink-soft">
+              <input
+                type="checkbox"
+                checked
+                onChange={(event) => toggleBatchMode(event.target.checked)}
+                aria-label="批量管理"
+              />
+              批量管理
+            </label>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3">
+            <div className="inline-flex rounded-pill bg-black/5 p-0.5" role="group" aria-label="资料排序方式">
+              <SortButton active={sort === "upload-time"} onClick={() => setSort("upload-time")} label="按上传时间排序" text="上传时间" />
+              <SortButton active={sort === "visit-time"} onClick={() => setSort("visit-time")} label="按就诊时间排序" text="就诊时间" />
+              <SortButton
+                active={sort === "institution-visit-time"}
+                onClick={() => setSort("institution-visit-time")}
+                label="按机构&就诊时间排序"
+                text="机构&就诊时间"
+              />
+            </div>
+            <label className="flex items-center gap-1.5 text-sm text-ink-soft">
+              <input
+                type="checkbox"
+                checked={false}
+                onChange={(event) => toggleBatchMode(event.target.checked)}
+                aria-label="批量管理"
+              />
+              批量管理
+            </label>
+          </div>
+        )}
       </div>
 
+      {hint && <p className="mb-3 text-sm text-danger" role="status">{hint}</p>}
+
       {sort === "upload-time" ? (
-        <DocumentCards documents={uploaded} memberId={memberId} onOpen={onOpen} />
+        <DocumentCards
+          documents={uploaded}
+          memberId={memberId}
+          onOpen={onOpen}
+          selectable={batchMode}
+          selectedIds={selectedIds}
+          onToggleSelect={toggleSelect}
+        />
       ) : (
         <div className="space-y-5">
           {groups.map((group) => {
@@ -179,21 +295,33 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
                 data-group-key={group.key}
                 className="space-y-3"
               >
-                <button
-                  type="button"
-                  aria-expanded={!collapsed}
-                  onClick={() => toggleGroup(groupKey)}
-                  className="flex items-center gap-1 text-sm font-semibold text-ink-soft transition-colors hover:text-ink"
-                >
-                  <span>{group.label}</span>
-                  {collapsed ? (
-                    <ChevronRight className="h-3.5 w-3.5" aria-hidden />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5" aria-hidden />
-                  )}
-                  <span className="sr-only">{collapsed ? "展开" : "收起"}</span>
-                </button>
-                {!collapsed && <DocumentCards documents={group.documents} memberId={memberId} onOpen={onOpen} />}
+                <div className="flex items-center gap-2">
+                  {batchMode && <GroupCheckbox documents={group.documents} label={group.label} selectedIds={selectedIds} onToggle={() => toggleGroupSelect(group.documents)} />}
+                  <button
+                    type="button"
+                    aria-expanded={!collapsed}
+                    onClick={() => toggleGroup(groupKey)}
+                    className="flex items-center gap-1 text-sm font-semibold text-ink-soft transition-colors hover:text-ink"
+                  >
+                    <span>{group.label}</span>
+                    {collapsed ? (
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+                    )}
+                    <span className="sr-only">{collapsed ? "展开" : "收起"}</span>
+                  </button>
+                </div>
+                {!collapsed && (
+                  <DocumentCards
+                    documents={group.documents}
+                    memberId={memberId}
+                    onOpen={onOpen}
+                    selectable={batchMode}
+                    selectedIds={selectedIds}
+                    onToggleSelect={toggleSelect}
+                  />
+                )}
               </section>
             );
           })}
@@ -203,19 +331,67 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
   );
 }
 
+/**
+ * 分组标题的全选 checkbox。indeterminate 不是 React 18 认识的 prop，
+ * 只能经 ref + useEffect 设置（与 MemberRow 设 inert 同模式）。
+ */
+function GroupCheckbox({
+  documents,
+  label,
+  selectedIds,
+  onToggle,
+}: {
+  documents: DocumentSummary[];
+  label: string;
+  selectedIds: Set<string>;
+  onToggle: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const selectedCount = documents.filter((document) => selectedIds.has(document.id)).length;
+  const allSelected = selectedCount === documents.length;
+
+  useEffect(() => {
+    if (inputRef.current) inputRef.current.indeterminate = selectedCount > 0 && !allSelected;
+  }, [selectedCount, allSelected]);
+
+  return (
+    <input
+      ref={inputRef}
+      type="checkbox"
+      checked={allSelected}
+      onChange={onToggle}
+      aria-label={`全选 ${label}`}
+    />
+  );
+}
+
 function DocumentCards({
   documents,
   memberId,
   onOpen,
+  selectable,
+  selectedIds,
+  onToggleSelect,
 }: {
   documents: DocumentSummary[];
   memberId: string;
   onOpen: (document: DocumentSummary) => void;
+  selectable?: boolean;
+  selectedIds?: Set<string>;
+  onToggleSelect?: (id: string) => void;
 }) {
   return (
     <div data-testid="doc-grid" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
       {documents.map((document) => (
-        <DocumentCard key={document.id} document={document} memberId={memberId} onOpen={onOpen} />
+        <DocumentCard
+          key={document.id}
+          document={document}
+          memberId={memberId}
+          onOpen={onOpen}
+          selectable={selectable}
+          selected={selectable ? selectedIds?.has(document.id) : undefined}
+          onToggleSelect={selectable ? onToggleSelect : undefined}
+        />
       ))}
     </div>
   );
