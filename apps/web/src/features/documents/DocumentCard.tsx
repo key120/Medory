@@ -8,6 +8,9 @@ interface DocumentCardProps {
   document: DocumentSummary;
   memberId: string;
   onOpen: (document: DocumentSummary) => void;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (id: string) => void;
 }
 
 export function StatusBadge({ status }: { status: ParseStatus }) {
@@ -24,14 +27,26 @@ export function StatusBadge({ status }: { status: ParseStatus }) {
   );
 }
 
-export function DocumentCard({ document, memberId, onOpen }: DocumentCardProps) {
+export function DocumentCard({ document, memberId, onOpen, selectable, selected, onToggleSelect }: DocumentCardProps) {
   const [loaded, setLoaded] = useState(false);
   // 同源成员嵌套路由，浏览器自动跟随 302 到短时签名 URL；绝不接受外部 URL
   const fileUrl = `/api/members/${memberId}/documents/${document.id}/file`;
   const isImage = document.mime_type.startsWith("image/");
 
   return (
-    <article className="group overflow-hidden rounded-card bg-card shadow-soft transition-shadow hover:shadow-lift">
+    <article className="group relative overflow-hidden rounded-card bg-card shadow-soft transition-shadow hover:shadow-lift">
+      {selectable && (
+        // checkbox 是覆盖全卡的 onOpen button 的兄弟节点，不能嵌进去（嵌套 button 非法，且会冒泡触发预览）
+        <label className="absolute right-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-md bg-card/90 shadow-soft">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-accent"
+            checked={Boolean(selected)}
+            aria-label={`选择 ${document.file_name}`}
+            onChange={() => onToggleSelect?.(document.id)}
+          />
+        </label>
+      )}
       <button type="button" className="block w-full text-left" onClick={() => onOpen(document)}>
         <div data-testid="doc-thumb" className="aspect-[4/3] overflow-hidden bg-black/5">
           {isImage ? (

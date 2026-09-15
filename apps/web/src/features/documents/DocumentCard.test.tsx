@@ -106,3 +106,31 @@ describe("DocumentCard", () => {
     expect(summaryA).toContain("line-clamp-2");
   });
 });
+
+describe("DocumentCard 选择态", () => {
+  it("不传 selectable 时不渲染 checkbox", () => {
+    render(<DocumentCard document={doc()} memberId="m1" onOpen={vi.fn()} />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("selectable 时渲染 checkbox，点选触发 onToggleSelect 且不打开预览", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const onToggleSelect = vi.fn();
+    render(
+      <DocumentCard document={doc()} memberId="m1" onOpen={onOpen}
+        selectable selected={false} onToggleSelect={onToggleSelect} />
+    );
+    await user.click(screen.getByRole("checkbox"));
+    expect(onToggleSelect).toHaveBeenCalledWith("doc-1");
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("selected=true 时 checkbox 勾选", () => {
+    render(
+      <DocumentCard document={doc()} memberId="m1" onOpen={vi.fn()}
+        selectable selected onToggleSelect={vi.fn()} />
+    );
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+  });
+});
