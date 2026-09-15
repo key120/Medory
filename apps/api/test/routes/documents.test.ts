@@ -722,6 +722,12 @@ describe("batch download", () => {
     const mine = await seedPendingDocument(env, u.userId, m1, "z-mine", "za".padEnd(64, "0"));
     const other = await seedPendingDocument(env, u.userId, m2, "z-other", "zb".padEnd(64, "0"));
 
+    // 让两份文档可区分，使断言能证明「存活的是 m1、不是 m2」——防止误 scope 到 m2 的变异假绿
+    await env.BUCKET.put(mine.r2Key, "MINE-CONTENT");
+    await env.BUCKET.put(other.r2Key, "OTHER-CONTENT");
+    await env.DB.prepare("UPDATE documents SET file_name='mine.txt' WHERE id=?").bind(mine.id).run();
+    await env.DB.prepare("UPDATE documents SET file_name='other.txt' WHERE id=?").bind(other.id).run();
+
     const res = await app.request(
       `${docsBase(m1)}/download`,
       {
@@ -732,8 +738,10 @@ describe("batch download", () => {
       env
     );
     expect(res.status).toBe(200);
-    const files = Object.keys(unzipSync(new Uint8Array(await res.arrayBuffer())));
-    expect(files).toHaveLength(1); // 只 m1 的那份；m2 的被三重作用域过滤
+    const files = unzipSync(new Uint8Array(await res.arrayBuffer()));
+    const names = Object.keys(files);
+    expect(names).toEqual(["mine.txt"]); // 只有 m1 的进包；m2 的被三重作用域过滤
+    expect(new TextDecoder().decode(files["mine.txt"])).toBe("MINE-CONTENT"); // 且内容确为 m1 的
   });
 
   it("empty document_ids returns 400", async () => {
