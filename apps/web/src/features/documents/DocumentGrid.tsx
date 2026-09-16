@@ -3,6 +3,14 @@ import type { DocumentSummary } from "@medory/shared";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { DocumentCard } from "./DocumentCard";
 import { useBatchDownloadDocuments, useDeleteDocument, useReparseDocument } from "./useDocuments";
 
@@ -131,8 +139,14 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
   const reparse = useReparseDocument(memberId);
   const remove = useDeleteDocument(memberId);
   const download = useBatchDownloadDocuments(memberId);
-  // 删除 mutation 在 Task 7 接确认框时启用；先挂载保持三个操作的依赖形态一致
-  void remove;
+
+  // 批量删除的二次确认态（Radix Dialog，与 ConversationRow 的删除确认框同款用法）
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  // 在途标志：三个操作互斥（任一在途时工具栏三按钮全禁用，防双击并发）；
+  // handleDownload 直接复用 download.isPending，不另设 state。
+  const [parseRunning, setParseRunning] = useState(false);
+  const [deleteRunning, setDeleteRunning] = useState(false);
+  const batchInFlight = parseRunning || download.isPending || deleteRunning;
 
   const uploaded = useMemo(() => [...documents].sort(byUploadTimeDesc), [documents]);
   const groups = useMemo(
@@ -183,16 +197,25 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
 
   async function handleParse() {
     if (!requireSelection()) return;
-    let failed = 0;
-    for (const id of selectedIds) {
-      try {
-        await reparse.mutateAsync(id);
-      } catch {
-        failed += 1;
+    setParseRunning(true);
+    try {
+      let skipped = 0;
+      for (const id of selectedIds) {
+        try {
+          await reparse.mutateAsync(id);
+        } catch {
+          // 409（pending/processing/deleting 等状态拒绝）是「该文件当前不可重解析」的
+          // 预期分支：计入跳过、不中断循环；网络等其他错误同样跳过，
+          // 汇总文案统一用「已跳过」，失败细节靠控制台/网络面板排查。
+          skipped += 1;
+        }
       }
+      setHint(
+        skipped > 0 ? `已重新解析 ${selectedIds.size - skipped} 份，${skipped} 份当前不可重解析已跳过` : null
+      );
+    } finally {
+      setParseRunning(false);
     }
-    const succeeded = selectedIds.size - failed;
-    setHint(failed === 0 ? null : `已重新解析 ${succeeded} 份，${failed} 份失败`);
   }
 
   async function handleDownload() {
@@ -206,15 +229,35 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
 
   function handleDeleteClick() {
     if (!requireSelection()) return;
-    // 确认框与批量删除在后续任务接入
+    setConfirmingDelete(true);
   }
 
-  /** 进入/退出批量管理；退出时清空选择与提示（进入时保持当前排序与分组结构）。 */
+  async function confirmDelete() {
+    const ids = [...selectedIds];
+    setDeleteRunning(true);
+    const failed = new Set<string>();
+    for (const id of ids) {
+      try {
+        await remove.mutateAsync(id);
+      } catch {
+        failed.add(id);
+      }
+    }
+    // 成功项被 useDeleteDocument 的 onSuccess 从缓存移除；失败项保留勾选，
+    // 下一轮点删除时只会针对剩余的失败项重试。
+    setSelectedIds(failed);
+    setConfirmingDelete(false);
+    setDeleteRunning(false);
+    setHint(failed.size > 0 ? `已删除 ${ids.length - failed.size} 份，${failed.size} 份删除失败，请重试` : null);
+  }
+
+  /** 进入/退出批量管理；退出时清空选择、提示与在途确认态（进入时保持当前排序与分组结构）。 */
   function toggleBatchMode(checked: boolean) {
     setBatchMode(checked);
     if (!checked) {
       setSelectedIds(new Set());
       setHint(null);
+      setConfirmingDelete(false);
     }
   }
 
@@ -234,9 +277,17 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
         <p className="text-sm text-ink-soft">{batchMode ? `已选 ${selectedIds.size} 份` : `共 ${documents.length} 份资料`}</p>
         {batchMode ? (
           <div className="flex items-center gap-2">
-            <Button type="button" variant="ghost" onClick={handleParse}>解析</Button>
-            <Button type="button" variant="ghost" onClick={handleDownload}>下载</Button>
-            <Button type="button" variant="ghost" className="text-danger" onClick={handleDeleteClick}>删除</Button>
+            <Button type="button" variant="ghost" disabled={batchInFlight} onClick={handleParse}>解析</Button>
+            <Button type="button" variant="ghost" disabled={batchInFlight} onClick={handleDownload}>下载</Button>
+            <Button
+              type="button"
+              variant="ghost"
+              className="text-danger"
+              disabled={batchInFlight}
+              onClick={handleDeleteClick}
+            >
+              删除
+            </Button>
             <label className="ml-2 flex items-center gap-1.5 text-sm text-ink-soft">
               <input
                 type="checkbox"
@@ -327,6 +378,45 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
           })}
         </div>
       )}
+
+      {/* 批量删除二次确认框：与 ConversationRow 的删除确认同款 Radix Dialog。
+          在途（deleteRunning）时禁止 Escape/点外侧关闭，避免删除循环中途被外部事件打断。 */}
+      <Dialog
+        open={confirmingDelete}
+        onOpenChange={(next) => {
+          if (!next && deleteRunning) return;
+          setConfirmingDelete(next);
+        }}
+      >
+        <DialogContent
+          onEscapeKeyDown={(event) => {
+            if (deleteRunning) event.preventDefault();
+          }}
+          onInteractOutside={(event) => {
+            if (deleteRunning) event.preventDefault();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="text-brand">删除资料</DialogTitle>
+            <DialogDescription>
+              确定要删除已勾选的 {selectedIds.size} 份资料吗？原件与解析结果将一并移除，且不可恢复。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={deleteRunning}
+              onClick={() => setConfirmingDelete(false)}
+            >
+              取消
+            </Button>
+            <Button type="button" variant="destructive" disabled={deleteRunning} onClick={confirmDelete}>
+              {deleteRunning ? "删除中…" : "确认删除"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

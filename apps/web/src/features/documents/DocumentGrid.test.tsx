@@ -1,9 +1,10 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { DocumentSummary } from "@medory/shared";
+import { api } from "@/lib/api";
 import { DocumentGrid } from "./DocumentGrid";
 
 afterEach(() => cleanup());
@@ -320,5 +321,146 @@ describe("DocumentGrid", () => {
       )
     ).toBe(true);
     expect(screen.getByText(/已选 1 份/)).toBeTruthy();
+  });
+
+  it("批量删除弹二次确认，确认后逐个调 DELETE", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    const delSpy = vi.spyOn(api, "del").mockResolvedValue({} as unknown as never);
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    // 默认按创建时间倒序：d.jpg(5) 在前，a.jpg(3) 次之
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[1]);
+    expect(screen.getByText(/已选 2 份/)).toBeTruthy();
+
+    // 点删除先出确认框，此时仍未发请求
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    expect(screen.getByText(/确认删除/)).toBeTruthy();
+    expect(screen.getByText(/原件与解析结果将一并移除/)).toBeTruthy();
+    expect(delSpy).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+    expect(delSpy).toHaveBeenCalledTimes(2);
+
+    // 成功：勾选被清空、无汇总提示、确认框关闭
+    expect(screen.queryByText(/已删除/)).toBeNull();
+    expect(screen.queryByText(/原件与解析结果将一并移除/)).toBeNull();
+  });
+
+  it("批量删除部分失败：失败项保留勾选并汇总提示", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    const delSpy = vi.spyOn(api, "del").mockImplementation(async (path: string) => {
+      // doc-1 成功，其余失败；逐个调用不整批 abort
+      if (path.includes("doc-1")) return {} as never;
+      throw new Error("HTTP 500");
+    });
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    const checkboxes = screen.getAllByRole("checkbox", { name: /选择/ });
+    await user.click(checkboxes[0]);
+    await user.click(checkboxes[1]);
+    await user.click(checkboxes[2]);
+
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+
+    // 3 次调用、恰好 1 次成功 → 汇总 1 份成功 2 份失败，失败项保留勾选
+    await waitFor(() =>
+      expect(screen.getByText(/已删除 1 份，2 份删除失败/)).toBeTruthy()
+    );
+    expect(delSpy).toHaveBeenCalledTimes(3);
+    expect(screen.getByText(/已选 2 份/)).toBeTruthy();
+  });
+
+  it("批量删除可取消：不请求、保留勾选", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    const delSpy = vi.spyOn(api, "del").mockResolvedValue({} as unknown as never);
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    await user.click(screen.getByRole("button", { name: "取消" }));
+
+    expect(delSpy).not.toHaveBeenCalled();
+    // 取消后勾选保留，批量管理态不退出
+    expect(screen.getByText(/已选 1 份/)).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "批量管理" })).toBeTruthy();
+  });
+
+  it("批量解析逐个调用 reparse 且 409 视为跳过（有界失败不计入汇总）", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    const reparseSpy = vi.spyOn(api, "post").mockImplementation(async (path: string) => {
+      if (path.includes("doc-4")) throw new Error("HTTP 409");
+      return {} as never;
+    });
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    const checkboxes = screen.getAllByRole("checkbox", { name: /选择/ });
+    await user.click(checkboxes[0]);
+    await user.click(checkboxes[1]);
+
+    await user.click(screen.getByRole("button", { name: "解析" }));
+
+    await waitFor(() => expect(reparseSpy).toHaveBeenCalledTimes(2));
+    // 1 成功 + 1 个有界失败（409 跳过）→ 汇总按「已重新解析」计数，不提示失败
+    expect(screen.queryByText(/已重新解析/)).toBeTruthy();
+    expect(screen.queryByText(/份失败/)).toBeNull();
+  });
+
+  it("批量下载失败汇总提示", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    const postForBlobSpy = vi
+      .spyOn(api, "postForBlob")
+      .mockRejectedValue(new Error("HTTP 500"));
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+    await user.click(screen.getByRole("button", { name: "下载" }));
+
+    await waitFor(() => expect(screen.getByText(/下载失败，请重试/)).toBeTruthy());
+    expect(postForBlobSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("在途操作时按钮禁用，防止双击并发", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    let releaseReparse: () => void = () => {};
+    vi.spyOn(api, "post").mockImplementation(
+      () =>
+        new Promise<never>((resolve, reject) => {
+          releaseReparse = () => {
+            resolve({} as never);
+          };
+          void reject;
+        })
+    );
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+
+    await user.click(screen.getByRole("button", { name: "解析" }));
+
+    // 解析在途：三个按钮全禁用
+    const reparseBtn = screen.getByRole("button", { name: "解析" }) as HTMLButtonElement;
+    const downloadBtn = screen.getByRole("button", { name: "下载" }) as HTMLButtonElement;
+    const deleteBtn = screen.getByRole("button", { name: "删除" }) as HTMLButtonElement;
+    expect(reparseBtn.disabled).toBe(true);
+    expect(downloadBtn.disabled).toBe(true);
+    expect(deleteBtn.disabled).toBe(true);
+
+    // 放一个成功的 reparse 落地（doc-1 会成功）
+    releaseReparse();
+    await waitFor(() => expect(reparseBtn.disabled).toBe(false));
   });
 });
