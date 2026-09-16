@@ -112,6 +112,17 @@ describe("DocumentPreviewDialog", () => {
     expect(notice).toContain("重试解析");
   });
 
+  it("重试解析按钮渲染在左侧原件区（preview-pane），删除资料在右侧元数据区（meta-pane）", () => {
+    setDetail(detail({ parse_status: "failed", content_md: null }));
+    renderDialog(summary({ parse_status: "failed" }));
+
+    const reparseBtn = screen.getByRole("button", { name: "重试解析" });
+    const deleteBtn = screen.getByRole("button", { name: "删除资料" });
+    // 左栏（原件预览）底部承载重试解析，右栏（元数据）底部承载删除
+    expect(screen.getByTestId("preview-pane").contains(reparseBtn)).toBe(true);
+    expect(screen.getByTestId("meta-pane").contains(deleteBtn)).toBe(true);
+  });
+
   it("failed 提供重试解析按钮并调用 mutation", async () => {
     const user = userEvent.setup();
     setDetail(detail({ parse_status: "failed", content_md: null }));
@@ -133,6 +144,32 @@ describe("DocumentPreviewDialog", () => {
     renderDialog();
 
     expect(screen.queryByRole("button", { name: "重试解析" })).toBeNull();
+  });
+
+  it("重试失败时错误提示就近显示在左栏原件区（preview-pane）", async () => {
+    const user = userEvent.setup();
+    setDetail(detail({ parse_status: "failed", content_md: null }));
+    renderDialog(summary({ parse_status: "failed" }));
+    reparseMutate.mockRejectedValueOnce(new Error("LLM_HTTP_530"));
+
+    await user.click(screen.getByRole("button", { name: "重试解析" }));
+
+    const pane = screen.getByTestId("preview-pane");
+    expect(pane.textContent).toContain("LLM_HTTP_530");
+    // 错误不漂到右栏：meta-pane 里没有这条错误文案
+    expect(screen.getByTestId("meta-pane").textContent).not.toContain("LLM_HTTP_530");
+  });
+
+  it("删除失败时错误提示就近显示在右栏元数据区（meta-pane）", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    deleteMutate.mockRejectedValueOnce(new Error("删除失败"));
+
+    await user.click(screen.getByRole("button", { name: "删除资料" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+
+    const pane = screen.getByTestId("meta-pane");
+    expect(pane.textContent).toContain("删除失败");
   });
 
   it("删除需二次确认，确认文案含文件名与不可恢复提醒", async () => {

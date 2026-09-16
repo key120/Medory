@@ -24,12 +24,16 @@ export function DocumentPreviewDialog({
   const deleteDocument = useDeleteDocument(memberId);
   const reparse = useReparseDocument(memberId);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // 左右两栏各自持错误态：重试错误就近显示在左栏按钮行，删除错误显示在右栏 footer。
+  // 共用一个 error 会让左栏的失败消息漂到右栏（或反之），定位不直观。
+  const [reparseError, setReparseError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  // 换文档时重置本地确认态，避免上一份的确认框跟着新文档出现
+  // 换文档时重置本地确认态与错误，避免上一份的状态跟着新文档出现
   useEffect(() => {
     setConfirmingDelete(false);
-    setError(null);
+    setReparseError(null);
+    setDeleteError(null);
   }, [document?.id]);
 
   if (!document) return null;
@@ -41,21 +45,21 @@ export function DocumentPreviewDialog({
   const parseError = detail?.parse_error ?? document.parse_error;
 
   async function handleDelete() {
-    setError(null);
+    setDeleteError(null);
     try {
       await deleteDocument.mutateAsync(document!.id);
       onOpenChange(false);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "删除失败");
+      setDeleteError(caught instanceof Error ? caught.message : "删除失败");
     }
   }
 
   async function handleReparse() {
-    setError(null);
+    setReparseError(null);
     try {
       await reparse.mutateAsync(document!.id);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "重试失败");
+      setReparseError(caught instanceof Error ? caught.message : "重试失败");
     }
   }
 
@@ -72,24 +76,45 @@ export function DocumentPreviewDialog({
 
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[3fr_2fr] md:overflow-hidden">
           {/* 左：原件。图片按宽度铺满、纵向可滚动看全（收费凭条这类细长图 object-contain
-              会被压得极小、看不清字），顶部对齐方便从头读。窄屏跟随外层 grid 单一滚动，
-              桌面本栏独立滚动。PDF 交给浏览器内置查看器。 */}
-          <div className="flex min-h-64 justify-center bg-black/5 p-4 md:min-h-0 md:overflow-y-auto">
-            {isImage ? (
-              <img
-                src={fileUrl}
-                alt={`${document.file_name} 原件`}
-                className="h-auto w-full self-start object-contain"
-              />
-            ) : (
-              <iframe src={fileUrl} title={`${document.file_name} 原件`} className="h-full min-h-96 w-full" />
+              会被压得极小、看不清字），顶部对齐方便从头读。整栏改为 flex-col：
+              原件预览区 flex-1 独立滚动，底部钉一个 shrink-0 操作行承载「重试解析」
+              （居左），方便读原件时随时触发重解析，不必跳到右栏。 */}
+          <div data-testid="preview-pane" className="flex min-h-64 flex-col bg-black/5 md:min-h-0">
+            <div className="flex min-h-64 flex-1 justify-center overflow-hidden bg-black/5 p-4 md:min-h-0 md:overflow-y-auto">
+              {isImage ? (
+                <img
+                  src={fileUrl}
+                  alt={`${document.file_name} 原件`}
+                  className="h-auto w-full self-start object-contain"
+                />
+              ) : (
+                <iframe src={fileUrl} title={`${document.file_name} 原件`} className="h-full min-h-96 w-full" />
+              )}
+            </div>
+
+            {/* 重试解析钉在左栏原件区底部、居左（justify-start）；canReparse 语义不变
+                （仅 failed/partial，与批量入口对 done 的放宽解耦，见 spec §1）。
+                重试的错误提示就近放在本行，不漂到右栏。 */}
+            {canReparse && (
+              <div className="flex shrink-0 flex-col gap-2 border-t border-black/10 bg-card px-4 py-3">
+                {reparseError && <p className="text-sm text-danger">{reparseError}</p>}
+                <div className="flex items-center justify-start gap-2">
+                  <Button variant="outline" onClick={handleReparse} disabled={reparse.isPending}>
+                    {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
+                    <RotateCcw aria-hidden />
+                    {reparse.isPending ? "解析中…" : "重试解析"}
+                  </Button>
+                </div>
+              </div>
             )}
           </div>
 
           {/* 右：元数据 + 全文（可滚动） + 固定在本栏底部的操作行。整栏是一个 flex-col：
               内容区独立滚动，操作 footer shrink-0 钉在本栏底部、不随内容滚动，方便随时
-              重试/删除。窄屏由外层 grid 单一滚动，footer 自然流在内容之后。 */}
-          <div className="flex min-h-0 flex-col border-t border-black/10 md:border-l md:border-t-0">
+              删除。窄屏由外层 grid 单一滚动，footer 自然流在内容之后。
+              重试解析已迁到左栏，本行只承载「删除资料」——它是唯一按钮，
+              ml-auto 恒靠右（与迁移前观感一致：即使没有重试按钮也稳定停在右侧）。 */}
+          <div data-testid="meta-pane" className="flex min-h-0 flex-col border-t border-black/10 md:border-l md:border-t-0">
             <div className="flex flex-col gap-4 p-6 md:min-h-0 md:flex-1 md:overflow-y-auto">
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
                 <Meta label="类型" value={docTypeLabel(detail?.doc_type ?? document.doc_type)} />
@@ -133,10 +158,10 @@ export function DocumentPreviewDialog({
               )}
             </div>
 
-            {/* 操作 footer：钉在右栏底部、不随内容滚动。重试解析在左（存在时），删除资料
-                ml-auto 恒靠右——即使没有重试按钮也稳定停在右侧。确认框展开时占满本栏底部。 */}
+            {/* 删除操作 footer：钉在右栏底部、不随内容滚动。重试错误提示已随按钮迁到
+                左栏，这里只展示删除相关错误。 */}
             <div className="shrink-0 border-t border-black/10 px-6 py-4">
-              {error && <p className="mb-2 text-sm text-danger">{error}</p>}
+              {deleteError && <p className="mb-2 text-sm text-danger">{deleteError}</p>}
               {confirmingDelete ? (
                 <div data-testid="delete-confirm" className="rounded-card bg-red-50 p-3">
                   <p className="text-sm text-danger">
@@ -153,13 +178,6 @@ export function DocumentPreviewDialog({
                 </div>
               ) : (
                 <div className="flex items-center gap-2">
-                  {canReparse && (
-                    <Button variant="outline" onClick={handleReparse} disabled={reparse.isPending}>
-                      {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
-                      <RotateCcw aria-hidden />
-                      重试解析
-                    </Button>
-                  )}
                   <Button
                     variant="ghost"
                     className="ml-auto text-danger hover:text-danger"
