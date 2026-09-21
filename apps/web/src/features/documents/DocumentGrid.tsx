@@ -275,19 +275,27 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
     <div>
       <div className="mb-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <p className="text-sm text-ink-soft">{batchMode ? `已选 ${selectedIds.size} 份` : `共 ${documents.length} 份资料`}</p>
+          {/* 全选钉在计数文案左侧：勾选资料时只有右侧字数在变，checkbox 不来回跳。
+              aria-label 与可见文字一致（WCAG 2.5.3），否则语音控制说「点击全选」找不到。 */}
           {batchMode && (
-            <SelectAllCheckbox documents={documents} label="一键全选" selectedIds={selectedIds} onToggle={() => toggleGroupSelect(documents)} />
+            <label className="flex items-center gap-1.5 text-sm text-ink-soft">
+              <SelectAllCheckbox documents={documents} label="全选" selectedIds={selectedIds} onToggle={() => toggleGroupSelect(documents)} />
+              全选
+            </label>
           )}
+          <p className="text-sm text-ink-soft">{batchMode ? `已选 ${selectedIds.size} 份` : `共 ${documents.length} 份资料`}</p>
         </div>
         {batchMode ? (
           <div data-testid="batch-actions" className="flex items-center gap-2.5">
             <Button type="button" variant="outline" className="h-8 border-black/15 bg-card px-4 text-ink hover:border-black/25 hover:bg-card hover:text-ink" disabled={batchInFlight} onClick={handleParse}>解析</Button>
             <Button type="button" variant="outline" className="h-8 border-black/15 bg-card px-4 text-ink hover:border-black/25 hover:bg-card hover:text-ink" disabled={batchInFlight} onClick={handleDownload}>下载</Button>
+            {/* 删除与解析/下载同为白底浅灰边框，仅文字保持 danger 红。
+                hover:text-danger 必须显式覆盖 outline 变体自带的 hover:text-white，
+                否则鼠标一悬停红字就变白字。 */}
             <Button
               type="button"
-              variant="ghost"
-              className="h-8 px-4 text-danger"
+              variant="outline"
+              className="h-8 border-black/15 bg-card px-4 text-danger hover:border-black/25 hover:bg-card hover:text-danger"
               disabled={batchInFlight}
               onClick={handleDeleteClick}
             >
