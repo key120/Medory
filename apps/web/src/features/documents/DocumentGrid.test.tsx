@@ -464,3 +464,170 @@ describe("DocumentGrid", () => {
     await waitFor(() => expect(reparseBtn.disabled).toBe(false));
   });
 });
+
+describe("DocumentGrid 批量管理工具栏（2026-09-21 细化）", () => {
+  /** 取批量管理态工具栏容器，避免顺着 parentElement 爬 DOM。 */
+  function batchActions(): HTMLElement {
+    return screen.getByTestId("batch-actions");
+  }
+
+  function actionButton(name: string): HTMLButtonElement {
+    return screen.getByRole("button", { name }) as HTMLButtonElement;
+  }
+
+  it("三个操作按钮高 32px（h-8），与排序切换组件对齐", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+
+    for (const name of ["解析", "下载", "删除"]) {
+      const className = actionButton(name).className;
+      expect(className).toContain("h-8");
+      // h-10 是 buttonVariants 默认档；twMerge 必须真的把它顶掉，
+      // 否则两个高度类并存、结果取决于 CSS 顺序而非代码意图。
+      expect(className).not.toContain("h-10");
+    }
+  });
+
+  it("解析/下载为白填充 + 浅灰边框，删除保持 ghost 红字不带边框", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+
+    const parse = actionButton("解析").className;
+    expect(parse).toContain("bg-card");
+    expect(parse).toContain("border-black/15");
+    expect(parse).toContain("text-ink");
+    // outline 变体自带绿色描边与绿字，必须已被覆盖掉
+    expect(parse).not.toContain("border-accent");
+    expect(parse).not.toContain("text-accent");
+
+    const download = actionButton("下载").className;
+    expect(download).toContain("bg-card");
+    expect(download).toContain("border-black/15");
+
+    const remove = actionButton("删除").className;
+    expect(remove).toContain("text-danger");
+    expect(remove).not.toContain("bg-card");
+    expect(remove).not.toContain("border-black/15");
+  });
+
+  it("三个操作按钮间距 10px（gap-2.5）", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+
+    expect(batchActions().className).toContain("gap-2.5");
+  });
+
+  it("批量管理开关为 16×16 且勾选填充 accent 主题色", () => {
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    // 无需交互：这个 checkbox 在批量态与非批量态都渲染，静态即可量
+    const toggle = screen.getByRole("checkbox", { name: "批量管理" }) as HTMLInputElement;
+    expect(toggle.className).toContain("h-4");
+    expect(toggle.className).toContain("w-4");
+    expect(toggle.className).toContain("accent-accent");
+  });
+
+  it("分组模式组标题全选 checkbox 同为 16×16 + accent 填充", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "按就诊时间排序" }));
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+
+    const group = [...screen.getAllByTestId("document-group")].find(
+      (candidate) => candidate.getAttribute("data-group-key") === "2026-03"
+    ) as HTMLElement;
+    const groupCheckbox = group.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(groupCheckbox.className).toContain("h-4");
+    expect(groupCheckbox.className).toContain("w-4");
+    expect(groupCheckbox.className).toContain("accent-accent");
+  });
+
+  it("非批量态不渲染「一键全选」，进入批量态后出现", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    expect(screen.queryByRole("checkbox", { name: "一键全选" })).toBeNull();
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    const selectAll = screen.getByRole("checkbox", { name: "一键全选" }) as HTMLInputElement;
+    expect(selectAll.className).toContain("h-4");
+    expect(selectAll.className).toContain("w-4");
+    expect(selectAll.className).toContain("accent-accent");
+
+    // 退出批量态：随工具栏一起消失，不是 disabled 隐藏
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    expect(screen.queryByRole("checkbox", { name: "一键全选" })).toBeNull();
+  });
+
+  it("一键全选默认不勾选，勾上后选中全部资料（含折叠组内的）", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "按就诊时间排序" }));
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+
+    const selectAll = screen.getByRole("checkbox", { name: "一键全选" }) as HTMLInputElement;
+    expect(selectAll.checked).toBe(false);
+    expect(selectAll.indeterminate).toBe(false);
+    expect(screen.getByText(/已选 0 份/)).toBeTruthy();
+
+    // 先收起 2026-02 组（其网格根本不进 DOM），再一键全选：折叠组内那份也必须选中。
+    // 顺序刻意如此——先选后收的话，「只选当前可见文档」的实现同样能过。
+    const collapsed = [...screen.getAllByTestId("document-group")].find(
+      (candidate) => candidate.getAttribute("data-group-key") === "2026-02"
+    ) as HTMLElement;
+    const collapsedToggle = collapsed.querySelector("button") as HTMLButtonElement;
+    await user.click(collapsedToggle);
+    expect(collapsedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(collapsed.querySelector('[data-testid="doc-grid"]')).toBeNull();
+
+    await user.click(selectAll);
+
+    // 4 份而非 3 份：折叠组内那份计入了 ⇒ 语义是「全部资料」，不是「当前可见」
+    expect(screen.getByText(`已选 ${docs.length} 份`)).toBeTruthy();
+    expect((screen.getByRole("checkbox", { name: "一键全选" }) as HTMLInputElement).checked).toBe(true);
+
+    await user.click(collapsedToggle);
+    const collapsedInputs = [...collapsed.querySelectorAll('[data-testid="doc-grid"] input[type="checkbox"]')];
+    expect(collapsedInputs.length).toBeGreaterThan(0);
+    expect(collapsedInputs.every((input) => (input as HTMLInputElement).checked)).toBe(true);
+  });
+
+  it("一键全选为三态：部分勾选时半选，再点它补全整批", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+
+    const selectAll = screen.getByRole("checkbox", { name: "一键全选" }) as HTMLInputElement;
+    expect(selectAll.checked).toBe(false);
+    // 半选是 ref + useEffect 设的，点选后已过一个 effect 周期
+    expect(selectAll.indeterminate).toBe(true);
+
+    await user.click(selectAll);
+    expect(screen.getByText(`已选 ${docs.length} 份`)).toBeTruthy();
+    expect((screen.getByRole("checkbox", { name: "一键全选" }) as HTMLInputElement).indeterminate).toBe(false);
+
+    // 再点一次回到全不选
+    await user.click(screen.getByRole("checkbox", { name: "一键全选" }));
+    expect(screen.getByText(/已选 0 份/)).toBeTruthy();
+  });
+
+  it("一键全选与卡片逐个勾选双向一致：全勾后取消一张卡回到半选", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+
+    await user.click(screen.getByRole("checkbox", { name: "一键全选" }));
+    expect(screen.getByText(`已选 ${docs.length} 份`)).toBeTruthy();
+
+    // 从卡片上取消一张：总数少 1，一键全选退回半选而非未勾
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+    expect(screen.getByText(`已选 ${docs.length - 1} 份`)).toBeTruthy();
+    const selectAll = screen.getByRole("checkbox", { name: "一键全选" }) as HTMLInputElement;
+    expect(selectAll.checked).toBe(false);
+    expect(selectAll.indeterminate).toBe(true);
+  });
+});

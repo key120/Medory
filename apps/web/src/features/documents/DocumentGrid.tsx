@@ -274,15 +274,20 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
   return (
     <div>
       <div className="mb-4 flex items-center justify-between gap-3">
-        <p className="text-sm text-ink-soft">{batchMode ? `已选 ${selectedIds.size} 份` : `共 ${documents.length} 份资料`}</p>
+        <div className="flex items-center gap-2.5">
+          <p className="text-sm text-ink-soft">{batchMode ? `已选 ${selectedIds.size} 份` : `共 ${documents.length} 份资料`}</p>
+          {batchMode && (
+            <SelectAllCheckbox documents={documents} label="一键全选" selectedIds={selectedIds} onToggle={() => toggleGroupSelect(documents)} />
+          )}
+        </div>
         {batchMode ? (
-          <div className="flex items-center gap-2">
-            <Button type="button" variant="ghost" disabled={batchInFlight} onClick={handleParse}>解析</Button>
-            <Button type="button" variant="ghost" disabled={batchInFlight} onClick={handleDownload}>下载</Button>
+          <div data-testid="batch-actions" className="flex items-center gap-2.5">
+            <Button type="button" variant="outline" className="h-8 border-black/15 bg-card px-4 text-ink hover:border-black/25 hover:bg-card hover:text-ink" disabled={batchInFlight} onClick={handleParse}>解析</Button>
+            <Button type="button" variant="outline" className="h-8 border-black/15 bg-card px-4 text-ink hover:border-black/25 hover:bg-card hover:text-ink" disabled={batchInFlight} onClick={handleDownload}>下载</Button>
             <Button
               type="button"
               variant="ghost"
-              className="text-danger"
+              className="h-8 px-4 text-danger"
               disabled={batchInFlight}
               onClick={handleDeleteClick}
             >
@@ -291,6 +296,7 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
             <label className="ml-2 flex items-center gap-1.5 text-sm text-ink-soft">
               <input
                 type="checkbox"
+                className="h-4 w-4 accent-accent"
                 checked
                 onChange={(event) => toggleBatchMode(event.target.checked)}
                 aria-label="批量管理"
@@ -313,6 +319,7 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
             <label className="flex items-center gap-1.5 text-sm text-ink-soft">
               <input
                 type="checkbox"
+                className="h-4 w-4 accent-accent"
                 checked={false}
                 onChange={(event) => toggleBatchMode(event.target.checked)}
                 aria-label="批量管理"
@@ -347,7 +354,7 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
                 className="space-y-3"
               >
                 <div className="flex items-center gap-2">
-                  {batchMode && <GroupCheckbox documents={group.documents} label={group.label} selectedIds={selectedIds} onToggle={() => toggleGroupSelect(group.documents)} />}
+                  {batchMode && <SelectAllCheckbox documents={group.documents} label={`全选 ${group.label}`} selectedIds={selectedIds} onToggle={() => toggleGroupSelect(group.documents)} />}
                   <button
                     type="button"
                     aria-expanded={!collapsed}
@@ -422,10 +429,12 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
 }
 
 /**
- * 分组标题的全选 checkbox。indeterminate 不是 React 18 认识的 prop，
- * 只能经 ref + useEffect 设置（与 MemberRow 设 inert 同模式）。
+ * 三态全选 checkbox（组标题全选与工具栏「一键全选」共用）。
+ * indeterminate 不是 React 18 认识的 prop，只能经 ref + useEffect 设置
+ * （与 MemberRow 设 inert 同模式）。尺寸取 16×16（h-4 w-4）、填充 accent
+ * 主题色，与卡片勾选框一致。
  */
-function GroupCheckbox({
+function SelectAllCheckbox({
   documents,
   label,
   selectedIds,
@@ -448,9 +457,10 @@ function GroupCheckbox({
     <input
       ref={inputRef}
       type="checkbox"
+      className="h-4 w-4 accent-accent"
       checked={allSelected}
       onChange={onToggle}
-      aria-label={`全选 ${label}`}
+      aria-label={label}
     />
   );
 }
