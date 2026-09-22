@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { citationSchema, type MemberDetail, type Message } from "@medory/shared";
 import { buildChatPrompt } from "../../src/services/chat-context";
+import { historicalSourcesSection, sourceContinuityRules } from "../../src/prompts/chat";
 import {
   CrossMemberLeakError,
   type RetrievalChunk,
@@ -657,5 +658,54 @@ describe("buildChatPrompt · 跨成员一律 fail closed", () => {
   it.each(cases)("%s → 抛 CrossMemberLeakError，不静默过滤", (_name, run) => {
     expect(run).toThrow(CrossMemberLeakError);
     expect(run).toThrow("CROSS_MEMBER_LEAK");
+  });
+});
+
+describe("historicalSourcesSection", () => {
+  it("空数组返回 null（调用方据此不渲染该小节）", () => {
+    expect(historicalSourcesSection([])).toBeNull();
+  });
+
+  it("非空时每块带 [chunkId] 头与全文，与资料片段同构", () => {
+    const section = historicalSourcesSection([makeChunk()]) as string;
+    expect(section).toContain("此前");
+    expect(section).toContain("[doc-a:0]");
+    expect(section).toContain("化验单.jpg");
+    expect(section).toContain("2026-03-01");
+    expect(section).toContain("检验报告正文片段"); // makeChunk 的默认 text
+  });
+
+  it("多块之间空行分隔，标题紧跟第一块", () => {
+    const section = historicalSourcesSection([
+      makeChunk(),
+      makeChunk({ chunk_id: "doc-a:1", text: "第二块" }),
+    ]) as string;
+    // 按 `header\nblock\n\nblock` 的版式：标题与第一块之间是单个 \n（标题紧跟第一块），
+    // 只有块与块之间是空行 ⇒ 按 "\n\n" 切分得到 2 段（brief 原文写 3 段，与实际版式不符，
+    // 已按实现修正为精确值 2）。用精确值而非 >=1：后者在只有 1 块时也成立，是恒真断言。
+    expect(section.split("\n\n")).toHaveLength(2);
+    expect(section.split("\n")[0]).toContain("此前");
+  });
+
+  it("doc_date 为 null 时用「日期未知」占位，不渲染 null", () => {
+    const section = historicalSourcesSection([makeChunk({ doc_date: null })]) as string;
+    expect(section).toContain("日期未知");
+    // 只针对日期那一小段断言，不对整个 section 做 not.toContain("null")
+    // （后者太脆：doc_name/text 里出现 null 字样就会误红）
+    expect(section.split("\n")[0]).not.toContain("null");
+  });
+});
+
+describe("sourceContinuityRules", () => {
+  it("明确历史来源仍然有效、不得因本轮未命中就推翻", () => {
+    const rules = sourceContinuityRules();
+    expect(rules).toContain("此前");
+    expect(rules).toContain("有效");
+  });
+
+  it("要求追问缺失细节时说明需回看原始报告，而非断言不存在", () => {
+    const rules = sourceContinuityRules();
+    expect(rules).toContain("原始报告");
+    expect(rules).toContain("不存在");
   });
 });

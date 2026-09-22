@@ -162,6 +162,37 @@ function chunksSection(chunks: RetrievalChunk[]): string | null {
 }
 
 /**
+ * 历史来源小节（§3.4）：本会话先前轮次已引用、并据此得出过结论的资料，仍然有效。
+ * 版式与【资料片段】刻意同构——同样用 `[chunkId] 抬头\n全文`，模型无需区分两种来源的
+ * 引用写法。差别只在标题与说明：这里要明确「曾引用、仍有效」，否则模型会把它当作
+ * 又一批普通检索结果，而普通结果在本轮没命中时是可以不看的。
+ */
+export function historicalSourcesSection(chunks: RetrievalChunk[]): string | null {
+  if (chunks.length === 0) return null;
+  const header =
+    "【此前引用的资料】（本会话先前轮次已从档案引用过、并据此得出过结论的资料，仍然有效；" +
+    "方括号内同样是对应的 chunkId，引用方式与【资料片段】一致）";
+  const blocks = chunks.map(
+    (chunk) => `[${chunk.chunk_id}] ${chunk.doc_name} · ${chunk.doc_date ?? UNKNOWN_DOC_DATE}\n${chunk.text}`,
+  );
+  return `${header}\n${blocks.join("\n\n")}`;
+}
+
+/**
+ * 一致性条款（§3.5）：fail-safe 措辞而非硬约束。它挡住的是「本轮语义检索没再次命中
+ * 就宣称数据不存在」这种纯检索漂移，但不阻止模型在有**更新、更可信**的资料时修正旧结论
+ * （例如用户上传了新的化验单）。
+ */
+export function sourceContinuityRules(): string {
+  return [
+    "- 【此前引用的资料】是本会话先前轮次已从档案得出并溯源过的结论依据，仍然有效；" +
+      "不要因为本轮语义检索没有再次命中它们，就宣称这些数据不存在或推翻先前结论。",
+    "- 若用户追问的细节在本轮【资料片段】与【此前引用的资料】里都没有，说明需要回看原始报告，" +
+      "而不是断言其不存在。",
+  ].join("\n");
+}
+
+/**
  * 无个人资料时的声明（规格 5.1「无资料对话」）。措辞必须说「未检索到」：hasPersonalData 为 false
  * 也可能是「有文档但全部 failed/pending」，所以不能声称该成员没有资料，更不能暗示没有疾病。
  */
