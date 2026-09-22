@@ -1,16 +1,17 @@
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { ChatStreamEvent, Citation, Message, TokenUsage } from "@medory/shared";
-import { sendMessageSchema } from "@medory/shared";
+import { sendMessageSchema, parseCitationsLoose } from "@medory/shared";
 import type { AppEnv, ChatRouteDeps, Env } from "../types";
 import { requireMemberAccess } from "../middleware/require-member-access";
 import { requireConversationAccess } from "../middleware/require-conversation-access";
-import { CrossMemberLeakError, retrieve } from "../services/retrieval";
+import { CrossMemberLeakError, type RetrievalChunk, retrieve } from "../services/retrieval";
 import { buildChatPrompt } from "../services/chat-context";
 import { AUTO_TITLE_MAX_CHARS, buildTitlePrompt } from "../prompts/chat";
 import { parseCitationMarkers } from "../services/citations";
 import { createLLMProvider } from "../services/llm/config";
 import type { VectorIndex } from "../services/vector-index";
+import { collectSessionChunkIds, loadHistoricalSources } from "../services/source-memory";
 
 // 消息 SSE 路由与问答编排（任务 7）：user 行原子写入 → 三层检索 → 流式 LLM →
 // 引用白名单解析 → assistant 原子落库，全程只发共享 ChatStreamEvent 帧。
@@ -67,6 +68,7 @@ interface HistoryRow {
   member_id: string;
   role: "user" | "assistant";
   content: string;
+  citations: string;
   created_at: number;
 }
 
@@ -129,7 +131,9 @@ async function citedChunksStillExist(
 
 /**
  * 单轮问答编排。次序固定且处处 fail closed：
- * ① 读历史（双谓词）→ ② user 行落库（三条件 UPDATE 兼做删除哨兵）→ ③ 三层检索 +
+ * ① 读历史（双谓词 + citations 宽松解析）→ ①b/①c 会话级来源记忆（整会话引用过的 chunk
+ * 并集回查当前真值，越界即 CrossMemberLeakError 终止，仍在任何模型调用与 user 行落库之前）→
+ * ② user 行落库（三条件 UPDATE 兼做删除哨兵）→ ③ 三层检索 +
  * prompt 组装（隔离失败发生在任何模型调用之前）→ ④ message-start + 流式转发 token →
  * ⑤ 引用白名单解析与来源复查 → ⑥ finalize UPDATE 刷 updated_at（再次哨兵）+ assistant 行 →
  * 引用事件 → message-complete。所有失败路径都只发一个稳定码 error 事件且绝不写 assistant。
@@ -181,7 +185,7 @@ export async function runChatTurn(deps: ChatRouteDeps, args: ChatTurnArgs, sink:
   try {
     const historyRows = await db
       .prepare(
-        `SELECT id, conversation_id, member_id, role, content, created_at
+        `SELECT id, conversation_id, member_id, role, content, citations, created_at
          FROM messages WHERE conversation_id = ? AND member_id = ?
          ORDER BY created_at, id`,
       )
@@ -193,11 +197,28 @@ export async function runChatTurn(deps: ChatRouteDeps, args: ChatTurnArgs, sink:
       member_id: row.member_id,
       role: row.role,
       content: row.content,
-      citations: [],
+      // 历史 citations 宽松解析：坏数据退回 []（该消息无可用来源），绝不让整轮失败。
+      citations: parseCitationsLoose(row.citations),
       model: null,
       token_usage: null,
       created_at: row.created_at,
     }));
+  } catch (err) {
+    await sink({ type: "error", code: errorCodeOf(err) });
+    return;
+  }
+
+  // ---- ①b/①c 会话级来源记忆：整会话引用过的 chunk 并集（突破 HISTORY_MESSAGE_LIMIT），
+  // 回查 chunks 当前真值并做成员归属复核。越界即 CrossMemberLeakError 终止本轮，
+  // 与 retrieve() 的断言同属「模型调用之前」的阶段。----
+  let historicalSources: RetrievalChunk[];
+  try {
+    historicalSources = await loadHistoricalSources(
+      db,
+      memberId,
+      userId,
+      collectSessionChunkIds(history),
+    );
   } catch (err) {
     await sink({ type: "error", code: errorCodeOf(err) });
     return;
@@ -241,7 +262,7 @@ export async function runChatTurn(deps: ChatRouteDeps, args: ChatTurnArgs, sink:
       userId,
       question,
     });
-    const context = buildChatPrompt({ member: retrieval.member, retrieval, history, question });
+    const context = buildChatPrompt({ member: retrieval.member, retrieval, history, question, historicalSources });
 
     // 客户端已断开：不再开始模型轮。步骤 ② 的 user 行已按规格入档（提问如实记录，中止不回删），
     // 此处的语义是「不再追加 assistant 行、不发 message-complete」，而非「本轮零写入」。

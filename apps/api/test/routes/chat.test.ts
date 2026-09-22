@@ -872,3 +872,156 @@ describe("首轮自动标题", () => {
     expect(await countAssistantMessages("conv-t6")).toBe(1);
   });
 });
+
+// 会话来源记忆：下一轮能看到并继续引用会话此前轮次已溯源过的资料。
+describe("会话来源记忆", () => {
+  // 三条用例都靠「fake 检索命中为空」隔离历史来源这一变量。但 FakeVectorIndex 的默认
+  // query 不看向量值、只按 member_id 过滤并取 topK ⇒ seedRetrievableChunk upsert 过的那条
+  // chunk 会被本轮【资料片段】也命中一次。故断言收窄到「【此前引用的资料】小节内」：
+  // 先找小节起点，只在其后取子串，再判 chunk 文本/「【资料片段】抬头」是否在历史来源小节内。
+  // 核心语义「突破 10 轮窗口」不削弱——窗口内/窗外都断言的是历史来源小节，而非【资料片段】。
+  function historicalSectionOf(system: string): string {
+    const start = system.indexOf("【此前引用的资料】");
+    if (start === -1) return "";
+    return system.slice(start);
+  }
+
+  it("次轮换问法时，prompt 仍含第 1 轮引用过的 chunk 全文", async () => {
+    const u = await registerAndCreateMember("src-mem-1@example.com", "妈妈");
+    await seedConversation({ id: "conv-mem-1", memberId: u.memberId, userId: u.userId });
+    const chunkId = await seedRetrievableChunk({
+      documentId: "doc-mem-1",
+      memberId: u.memberId,
+      userId: u.userId,
+      chunkText: "超敏C反应蛋白 69.87 mg/L",
+    });
+
+    // 首轮：模型输出引用该 chunk 的回答（白名单校验会通过，assistant 带 citations 落库）
+    fakeProvider.chatStreamResults = [
+      [{ type: "token", delta: `偏高 <cite id="${chunkId}"/>` }, { type: "done", model: "fake-chat" }],
+    ];
+    const first = await post(u.cookie, u.memberId, "conv-mem-1", "我的炎症指标怎么了");
+    await readSse(first);
+
+    // 次轮换问法：强制本轮语义检索命中为空（FakeVectorIndex 默认 query 不看向量值，
+    // 只按 member_id 过滤取 topK，若不一并清空则 upsert 过的 chunk 仍会从【资料片段】
+    // 命中、经 Task 5 的去重规则被排除出历史来源集）。唯一送进模型的资料就是首轮那条历史来源。
+    fakeIndex.queryMatches = [];
+    fakeProvider.chatStreamResults = [[{ type: "token", delta: "详见上文" }, { type: "done", model: "fake-chat" }]];
+    const second = await post(u.cookie, u.memberId, "conv-mem-1", "那我的心律正常吗");
+    await readSse(second);
+
+    const lastCall = fakeProvider.chatStreamCalls.at(-1);
+    expect(lastCall).toBeDefined();
+    const system = lastCall!.messages[0].content;
+    expect(system).toContain("此前引用的资料");
+    // chunk 全文必须出现在【此前引用的资料】小节内（而非本轮【资料片段】），
+    // 且本轮【资料片段】小节本身不出现（强制空命中已保证这一点，此断言只钉「历史小节」归属）。
+    const section = historicalSectionOf(system);
+    expect(section).toContain(`[${chunkId}] 化验单.jpg`);
+    expect(section).toContain("超敏C反应蛋白 69.87 mg/L");
+  });
+
+  it("早期引用消息滑出 10 轮窗口后，其 chunk 仍进入历史来源集", async () => {
+    const u = await registerAndCreateMember("src-mem-2@example.com", "妈妈");
+    await seedConversation({ id: "conv-mem-2", memberId: u.memberId, userId: u.userId });
+    const oldChunk = await seedRetrievableChunk({
+      documentId: "doc-mem-2",
+      memberId: u.memberId,
+      userId: u.userId,
+      chunkText: "第 1 轮的旧结论依据",
+    });
+
+    // 首轮引用它
+    fakeProvider.chatStreamResults = [
+      [{ type: "token", delta: `旧结论 <cite id="${oldChunk}"/>` }, { type: "done", model: "fake-chat" }],
+    ];
+    await readSse(await post(u.cookie, u.memberId, "conv-mem-2", "第一问"));
+
+    // 再灌 11 轮不引用任何来源的问答：把首轮 assistant 推出 HISTORY_MESSAGE_LIMIT(20 条) 之外
+    for (let i = 0; i < 11; i += 1) {
+      fakeProvider.chatStreamResults = [[{ type: "token", delta: `第 ${i + 2} 轮回答` }, { type: "done", model: "fake-chat" }]];
+      await readSse(await post(u.cookie, u.memberId, "conv-mem-2", `第 ${i + 2} 问`));
+    }
+    // 首轮那条 assistant 已不在最近 20 条里
+    const all = await messagesFor("conv-mem-2");
+    expect(all.length).toBeGreaterThan(20);
+
+    // 最新一轮：强制语义检索命中为空，断言旧 chunk 的全文仍在 prompt 里（突破窗口）
+    fakeIndex.queryMatches = [];
+    fakeProvider.chatStreamResults = [[{ type: "token", delta: "更新结论" }, { type: "done", model: "fake-chat" }]];
+    await readSse(await post(u.cookie, u.memberId, "conv-mem-2", "最新的问题"));
+    const system = fakeProvider.chatStreamCalls.at(-1)!.messages[0].content;
+    // 核心语义：该 chunk 已滑出 20 条消息窗口，仍要经历史来源小节（而非【资料片段】）进 prompt。
+    // 与用例 1 同理：section 内引用其 chunkId 抬头与全文即锁定「进入的是历史小节」这一归属。
+    const section = historicalSectionOf(system);
+    expect(section).toContain(`[${oldChunk}] 化验单.jpg`);
+    expect(section).toContain("第 1 轮的旧结论依据");
+  });
+
+  it("历史来源 chunk 已被删除时不注入、不报错", async () => {
+    const u = await registerAndCreateMember("src-mem-3@example.com", "妈妈");
+    await seedConversation({ id: "conv-mem-3", memberId: u.memberId, userId: u.userId });
+    const chunkId = await seedRetrievableChunk({
+      documentId: "doc-mem-3",
+      memberId: u.memberId,
+      userId: u.userId,
+      chunkText: "这条稍后被删掉",
+    });
+
+    fakeProvider.chatStreamResults = [
+      [{ type: "token", delta: `结论 <cite id="${chunkId}"/>` }, { type: "done", model: "fake-chat" }],
+    ];
+    await readSse(await post(u.cookie, u.memberId, "conv-mem-3", "第一问"));
+
+    // 删掉文档（CASCADE 连带清 chunks 行）⇒ 历史来源失效
+    await env.DB.prepare("DELETE FROM documents WHERE id = ?").bind("doc-mem-3").run();
+
+    fakeProvider.chatStreamResults = [[{ type: "token", delta: "好的" }, { type: "done", model: "fake-chat" }]];
+    const res = await post(u.cookie, u.memberId, "conv-mem-3", "第二问");
+    const events = await readSse(res);
+
+    // 不报错、轮次正常落库，且已删 chunk 的文本不进 prompt
+    expect(events.some((e) => e.type === "message-complete")).toBe(true);
+    const system = fakeProvider.chatStreamCalls.at(-1)!.messages[0].content;
+    expect(system).not.toContain("这条稍后被删掉");
+  });
+
+  it("缺行静默跳过（与「chunk 已删除」同一判据，但来源从未进过白名单）", async () => {
+    const u = await registerAndCreateMember("src-mem-4@example.com", "妈妈");
+    await seedConversation({ id: "conv-mem-4", memberId: u.memberId, userId: u.userId });
+    // 落一份可检索文档，但不 upsert 向量、也不在首轮引用它：
+    // 首轮 assistant 带一条指向「已入库但从未被引用过」的 chunk 的 citations 行
+    // 需要模型先引用它——改用最直接的做法：手工写入一条 assistant 行，其 citations
+    // 指向一个该成员名下不存在任何 chunk 行的 document_id（模拟历史脏数据/竞态删除）。
+    const assistantId = "manual-asst-mem-4";
+    const now = Date.now();
+    const ghostCitations = JSON.stringify([{
+      doc_id: "ghost-doc",
+      chunk_id: "ghost-doc:0",
+      doc_name: "幽灵文档.jpg",
+      doc_date: "2026-01-05",
+      quote: "幽灵内容",
+      char_start: 0,
+      char_end: 4,
+    }]);
+    await env.DB.prepare(
+      `INSERT INTO messages (id, conversation_id, member_id, role, content, citations, model, token_usage, created_at)
+       VALUES (?, ?, ?, 'assistant', ?, ?, ?, ?, ?)`
+    )
+      .bind(assistantId, "conv-mem-4", u.memberId, "历史回答", ghostCitations, "fake-chat", null, now)
+      .run();
+
+    fakeProvider.chatStreamResults = [[{ type: "token", delta: "好的" }, { type: "done", model: "fake-chat" }]];
+    const res = await post(u.cookie, u.memberId, "conv-mem-4", "第二问");
+    const events = await readSse(res);
+
+    // 缺行（ghost-doc 的 chunk 行根本不存在）属「历史来源已失效」，静默跳过、不报错：
+    // 轮次照常成功，且该幽灵内容绝不进 prompt。
+    expect(events.some((e) => e.type === "message-complete")).toBe(true);
+    expect(events.some((e) => e.type === "error")).toBe(false);
+    const system = fakeProvider.chatStreamCalls.at(-1)!.messages[0].content;
+    expect(system).not.toContain("幽灵内容");
+    expect(system).not.toContain("此前引用的资料");
+  });
+});
