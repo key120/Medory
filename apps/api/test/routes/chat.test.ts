@@ -987,7 +987,7 @@ describe("会话来源记忆", () => {
     expect(system).not.toContain("这条稍后被删掉");
   });
 
-  it("缺行静默跳过（与「chunk 已删除」同一判据，但来源从未进过白名单）", async () => {
+  it("幽灵 citations 静默跳过（从未进过白名单的脏数据）", async () => {
     const u = await registerAndCreateMember("src-mem-4@example.com", "妈妈");
     await seedConversation({ id: "conv-mem-4", memberId: u.memberId, userId: u.userId });
     // 落一份可检索文档，但不 upsert 向量、也不在首轮引用它：

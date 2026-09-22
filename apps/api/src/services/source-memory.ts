@@ -28,19 +28,14 @@ export const SESSION_SOURCE_LIMIT = 12;
  * 这正是「突破 10 轮窗口」的实现点。
  */
 export function collectSessionChunkIds(history: Message[]): string[] {
-  // 单调递增的「被引用次序」计数器（globalCitationOrder）：每遇到一条 citation
-  // 就自增，作为 lastSeen 的次序键。**刻意不用 message 的数组下标**——同一轮
-  // 回答里的多条引用会共享同一个下标，倒序排序（稳定）时它们相对顺序不变、
-  // 位置相同，截断 slice 会留下先出现的那些，与「保留最近被引用」相悖。计数器
-  // 按引用粒度推进，天然表达「第几次被引用」的单调序。
+  // 本实现用 citation 粒度的单调计数器（globalCitationOrder）作「第几次被引用」
+  // 的次序键。**刻意不用 message 的数组下标**——同一轮回答里的多条引用会共享
+  // 同一个下标，倒序排序（稳定）时它们相对顺序不变、位置相同，截断 slice 会
+  // 留下先出现的那些，与「保留最近被引用」相悖。计数器按引用粒度推进，天然
+  // 表达「第几次被引用」的单调序。
   //
-  // history 已由 runChatTurn 按 `created_at, id` 读入，故遍历顺序即引用时序，
-  // 无需再读 created_at。
-  //
-  // 注：曾试过用 created_at 作时间戳以表达「按最后引用时刻淘汰」，并用四组构造
-  // 验证能否用单轮截断用例区分两种口径——结论是不能：只要 chunk 出现第二次，
-  // 次序键口径下它的位置同样后移，两种口径的存活集恒等。因此取更简单的次序键
-  // 口径，不为不可观测的差异付复杂度（YAGNI）。
+  // history 已由 runChatTurn 按 `created_at, id` 读入，遍历顺序即引用时序，
+  // 无需再读 created_at 或 message 下标。
   const lastSeen = new Map<string, number>();
   let globalCitationOrder = 0;
   for (const message of history) {

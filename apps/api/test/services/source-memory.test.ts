@@ -166,10 +166,8 @@ describe("collectSessionChunkIds", () => {
 
   it("重复引用的 chunk 只保留一次，且截断后顺序稳定（输出可复现）", () => {
     // doc-a:0 跨两轮被引用；连同 11 个只出现一次的老 chunk 共 13 个候选，截到 12。
-    // 这里钉的是三个真不变量：去重生效、上限生效、输出可复现。
-    // 刻意不断言「doc-a:0 因为出现第二次而活下来」——已用多组构造验证：
-    // 「按首次」与「按最后引用」两种淘汰口径在本实现下存活集恒等，那样的断言
-    // 抓不住任何变异（见源码注释）。
+    // 钉住三个真不变量：去重生效、上限生效、输出可复现。跨多轮时，`doc-a:0`
+    // 因在 m2 再次被引用而存活；若改用「首次引用时刻」淘汰它会被 `doc-new:0` 挤出。
     const old = Array.from({ length: SESSION_SOURCE_LIMIT }, (_, i) => `doc-old:${i}`);
     const history = [
       message("m1", ["doc-a:0", ...old], NOW),
@@ -182,14 +180,16 @@ describe("collectSessionChunkIds", () => {
     // 去重：13 次引用只产出 12 个不同 id（doc-a:0 没被算两次）
     expect(new Set(result).size).toBe(SESSION_SOURCE_LIMIT);
     expect(result.filter((id) => id === "doc-a:0")).toHaveLength(1);
+    expect(result).toContain("doc-a:0");
     expect(collectSessionChunkIds(history)).toEqual(result);
   });
 
   it("截断后仍保持相对顺序稳定（输出可复现）", () => {
     const ids = Array.from({ length: SESSION_SOURCE_LIMIT * 2 }, (_, i) => `doc-x:${i}`);
     const first = collectSessionChunkIds([message("m1", ids, NOW)]);
-    const second = collectSessionChunkIds([message("m1", ids, NOW)]);
-    expect(first).toEqual(second);
+    // 截到上限后必须是原顺序的尾部：钉死「保留较新引用」的相对顺序，
+    // 去掉 sort-back 的变异会转红；纯函数同输入两次调用必相等，单靠自比较是真空断言。
+    expect(first).toEqual(ids.slice(-SESSION_SOURCE_LIMIT));
   });
 });
 

@@ -177,7 +177,10 @@ describe("parseCitationsLoose", () => {
       makeCitation(),
       makeCitation({ chunk_id: "doc-a:1", doc_date: null }),
     ]);
-    expect(parseCitationsLoose(raw)).toHaveLength(2);
+    expect(parseCitationsLoose(raw)).toEqual([
+      makeCitation(),
+      makeCitation({ chunk_id: "doc-a:1", doc_date: null }),
+    ]);
   });
 
   it("空串 / null / undefined → 空数组", () => {
