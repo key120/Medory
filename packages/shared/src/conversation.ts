@@ -10,6 +10,33 @@ export const citationSchema = z.object({
   char_end: z.number().int().nonnegative().nullable(),
 });
 
+/**
+ * citations 列的宽松反序列化（历史读取侧专用）。语义是「全有全无」：
+ * 合法数组原样返回；缺失、空串、非 JSON、顶层非数组、以及**任一元素**不过
+ * `citationSchema`，一律返回空数组。
+ *
+ * 绝不抛错：历史里可能有 M3 早期或异常写入的脏 citations，读取侧要容错——
+ * 坏数据当作「这条历史没有可用来源」，而不是让整轮问答失败。写入侧不受影响，
+ * 仍由 `chat.ts` 严格按 schema 构造。
+ */
+export function parseCitationsLoose(raw: string | null | undefined): Citation[] {
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const citations: Citation[] = [];
+  for (const item of parsed) {
+    const result = citationSchema.safeParse(item);
+    if (!result.success) return [];
+    citations.push(result.data);
+  }
+  return citations;
+}
+
 export const tokenUsageSchema = z.object({
   prompt: z.number().int().nonnegative(),
   completion: z.number().int().nonnegative(),

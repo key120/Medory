@@ -4,9 +4,11 @@ import {
   citationSchema,
   createConversationSchema,
   messageSchema,
+  parseCitationsLoose,
   renameConversationSchema,
   sendMessageSchema,
   tokenUsageSchema,
+  type Citation,
   type ConversationDetail,
   type ConversationSummary,
 } from "./conversation";
@@ -153,5 +155,58 @@ describe("conversation read models", () => {
     const detail: ConversationDetail = { ...summary, messages: [assistantMessage] };
 
     expect(detail.messages[0].member_id).toBe(summary.member_id);
+  });
+});
+
+function makeCitation(overrides: Partial<Citation> = {}): Citation {
+  return {
+    doc_id: "doc-a",
+    chunk_id: "doc-a:0",
+    doc_name: "化验单.jpg",
+    doc_date: "2026-03-01",
+    quote: "hs-CRP 69.87",
+    char_start: 10,
+    char_end: 20,
+    ...overrides,
+  };
+}
+
+describe("parseCitationsLoose", () => {
+  it("合法数组原样返回", () => {
+    const raw = JSON.stringify([
+      makeCitation(),
+      makeCitation({ chunk_id: "doc-a:1", doc_date: null }),
+    ]);
+    expect(parseCitationsLoose(raw)).toHaveLength(2);
+  });
+
+  it("空串 / null / undefined → 空数组", () => {
+    expect(parseCitationsLoose("")).toEqual([]);
+    expect(parseCitationsLoose(null)).toEqual([]);
+    expect(parseCitationsLoose(undefined)).toEqual([]);
+  });
+
+  it("非 JSON 文本 → 空数组，不抛错", () => {
+    expect(parseCitationsLoose("not json at all")).toEqual([]);
+  });
+
+  it("顶层不是数组 → 空数组", () => {
+    expect(parseCitationsLoose(JSON.stringify({ citations: [] }))).toEqual([]);
+  });
+
+  it("任一元素不过 schema → 整组退回空数组（全有全无）", () => {
+    // 混入一条缺 quote 的坏元素
+    const bad = { ...makeCitation(), quote: "" };
+    const raw = JSON.stringify([makeCitation(), bad]);
+    expect(parseCitationsLoose(raw)).toEqual([]);
+  });
+
+  it("每条坏元素都单独验过（不只查首元素）", () => {
+    const good1 = makeCitation();
+    const good2 = makeCitation({ chunk_id: "doc-a:1" });
+    // 坏元素放第二位：若实现只校验 [0]，这里会误返回 2 条
+    const bad = { ...makeCitation({ chunk_id: "doc-a:2" }), doc_name: "" };
+    const raw = JSON.stringify([good1, bad, good2]);
+    expect(parseCitationsLoose(raw)).toEqual([]);
   });
 });
