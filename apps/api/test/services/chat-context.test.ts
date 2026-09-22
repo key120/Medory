@@ -685,14 +685,25 @@ describe("historicalSourcesSection", () => {
     // 已按实现修正为精确值 2）。用精确值而非 >=1：后者在只有 1 块时也成立，是恒真断言。
     expect(section.split("\n\n")).toHaveLength(2);
     expect(section.split("\n")[0]).toContain("此前");
+    // 单独钉住「标题与第一块粘连」这个变异：第一个 \n\n 段落的前两行必须分别是
+    // header 原文与第一个块的抬头行。${header}\n${blocks.join(...)} 丢掉那个 \n 时，
+    // header 与块抬头会并成同一行 ⇒ 首行不再等于 header、总行数从 3 掉到 2，两个判据都转红。
+    // 刻意用整行相等而非 contains：粘连时块抬头并进了首行，[1] 变成正文行，
+    // 对 [1] 做 toContain("[doc-a:0]") 会逃逸（控制器实测该变异全绿）。
+    const firstParagraphLines = section.split("\n\n")[0].split("\n");
+    expect(firstParagraphLines).toHaveLength(3);
+    expect(firstParagraphLines[0]).toContain("此前引用的资料");
+    expect(firstParagraphLines[1]).toContain("[doc-a:0]");
   });
 
   it("doc_date 为 null 时用「日期未知」占位，不渲染 null", () => {
     const section = historicalSourcesSection([makeChunk({ doc_date: null })]) as string;
     expect(section).toContain("日期未知");
-    // 只针对日期那一小段断言，不对整个 section 做 not.toContain("null")
-    // （后者太脆：doc_name/text 里出现 null 字样就会误红）
-    expect(section.split("\n")[0]).not.toContain("null");
+    // 只针对块抬头行断言，不对整个 section 做 not.toContain("null")
+    // （后者太脆：doc_name/text 里出现 null 字样就会误红）。
+    // split("\n")[1] 才是块抬头行（[0] 是 header 行，不含 doc_date）；
+    // 断言必须落在真正渲染 doc_date 的那一行上，否则丢掉 ?? UNKNOWN_DOC_DATE 也恒真。
+    expect(section.split("\n")[1]).not.toContain("null");
   });
 });
 
