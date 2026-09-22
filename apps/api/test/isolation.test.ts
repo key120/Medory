@@ -5,6 +5,7 @@ import type { ChatStreamEvent } from "@medory/shared";
 import { registerUser, seedPendingDocument } from "./helpers";
 import { FakeLLMProvider, createFakeVectorIndex, type FakeVectorIndex } from "./fakes";
 import { CrossMemberLeakError, retrieve } from "../src/services/retrieval";
+import { loadHistoricalSources } from "../src/services/source-memory";
 import { runChatTurn } from "../src/routes/chat";
 import type { ChatTurnSink } from "../src/routes/chat";
 import type { ChatRouteDeps } from "../src/types";
@@ -700,5 +701,116 @@ describe("会话问答隔离红线（任务 7）", () => {
     expect(await messageCount(b)).toBe(0);
     expect(await assistantCount(a)).toBe(0);
     expect(await assistantCount(b)).toBe(0);
+  });
+});
+
+// D1 探针：只对本文件关心的那条 JOIN 查询返回伪造行，其余语句照实转发。
+// 与 Task 3 `source-memory.test.ts` 里的手法一致（该文件不导出它，这里照抄）。
+// 用途是单独证伪「返回行逐行断言」这道第二道防线——真实 D1 上 SQL 谓词已把
+// 越界行挡在外面，断言路径不可达（见红线 21 注释）。
+function createDbProbe(
+  base: D1Database,
+  overrides: Array<{ match: string; results: unknown[] }> = []
+): { db: D1Database; statements: string[] } {
+  const statements: string[] = [];
+  const db = {
+    prepare(sql: string) {
+      statements.push(sql);
+      const override = overrides.find((item) => sql.includes(item.match));
+      if (!override) return base.prepare(sql);
+      const stub = {
+        bind: () => stub,
+        all: async () => ({ results: override.results, success: true, meta: {} }),
+        first: async () => override.results[0] ?? null,
+        run: async () => ({ success: true, meta: {} }),
+        raw: async () => [],
+      };
+      return stub;
+    },
+  } as unknown as D1Database;
+  return { db, statements };
+}
+
+// 直接伪造一条 assistant 消息的 citations 行（JSON 快照，不受 SQL 谓词约束），
+// 模拟「会话历史里引用了一个本不该被引用的 chunk_id」。
+async function seedAssistantMessageWithCitations(args: {
+  conversationId: string;
+  memberId: string;
+  citations: string;
+}): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO messages (id, conversation_id, member_id, role, content, citations, created_at)
+     VALUES (?, ?, ?, 'assistant', '回答', ?, ?)`
+  )
+    .bind(crypto.randomUUID(), args.conversationId, args.memberId, args.citations, Date.now())
+    .run();
+}
+
+describe("历史来源回查的成员隔离（红线 20–21）", () => {
+  it("红线 20：A 的会话 citations 混入 B 的 chunk_id 时该 chunk 被 SQL 谓词挡掉，绝不进 A 的来源集", async () => {
+    // 两个用户各有一位成员；B 有一份可检索文档 + chunk。
+    const aUser = await registerUser(app, env, "src-mem-a@example.com");
+    const bUser = await registerUser(app, env, "src-mem-b@example.com");
+    const memberA = await createMemberFor(aUser.cookie, "A的妈妈");
+    const memberB = await createMemberFor(bUser.cookie, "B的爸爸");
+
+    // B 的文档（done 状态，可检索）与其 chunk doc-b:0
+    await seedDocumentWithStatus({ id: "doc-b", memberId: memberB, userId: bUser.userId, parseStatus: "done", sha256: "b".repeat(64) });
+    const bChunk = await seedChunk("doc-b", memberB, 0, "B 的血压 160/100");
+
+    // 会话 conv-a 属 A；伪造其 assistant 消息的 citations 混入 B 的 chunk id
+    // （chunk_id 来自 JSON 快照，不受 SQL 谓词约束——这是本红线的攻击面）。
+    await env.DB.prepare(
+      "INSERT INTO conversations (id, member_id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, '标题', 1, 1)"
+    ).bind("conv-a", memberA, aUser.userId).run();
+    await seedAssistantMessageWithCitations({
+      conversationId: "conv-a",
+      memberId: memberA,
+      citations: `[{"doc_id":"doc-b","chunk_id":"${bChunk}","doc_name":"B 的化验单.jpg","doc_date":"2026-03-01","quote":"B 的血压","char_start":0,"char_end":10}]`,
+    });
+
+    // 正对照：B 自己能取到自己的 chunk（确认 seed 成功、避免「返回空」是 seed 失败造成的假绿）
+    const ownSources = await loadHistoricalSources(env.DB, memberB, bUser.userId, [bChunk]);
+    expect(ownSources).toHaveLength(1);
+    expect(ownSources[0].chunk_id).toBe(bChunk);
+
+    // A 的来源集里绝不能出现 B 的 chunk：SQL 成员谓词（c.member_id/d.member_id/d.user_id）挡住，
+    // 缺行是「来源失效」不是越界——静默返回空，绝不抛错、绝不把 B 的正文喂给 A。
+    const aSources = await loadHistoricalSources(env.DB, memberA, aUser.userId, [bChunk]);
+    expect(aSources).toEqual([]);
+    expect(JSON.stringify(aSources)).not.toContain("160/100");
+  });
+
+  it("红线 21：绕过谓词的伪造行触发 CrossMemberLeakError（fail closed 第二道防线）", async () => {
+    // 真实 D1 上 SQL 谓词已挡住越界行，行级断言不可达（与 Task 3 同款结论）。
+    // 用 createDbProbe 伪造「谓词被绕过」的返回行，钉住逐行断言仍 fail closed。
+    const bUser = await registerUser(app, env, "src-mem-c@example.com");
+    const memberB = await createMemberFor(bUser.cookie, "B的爸爸");
+    await seedDocumentWithStatus({ id: "doc-b", memberId: memberB, userId: bUser.userId, parseStatus: "done", sha256: "b".repeat(64) });
+    const bChunk = await seedChunk("doc-b", memberB, 0, "B 的血压 160/100");
+
+    // 探针：JOIN 查询返回一条 member_id 越界（指向 B）的伪造行；
+    // 若谓词被绕过且逐行断言缺失，loadHistoricalSources 会静默放行 B 的正文——本红线要防的就是这个。
+    const probe = createDbProbe(env.DB, [
+      {
+        match: "FROM chunks c",
+        results: [
+          {
+            id: bChunk,
+            document_id: "doc-b",
+            member_id: memberB, // 伪造：chunks 侧越界（与调用方声明的 member-a 不符）
+            text: "B 的血压 160/100",
+            char_start: 0,
+            char_end: 10,
+            doc_member_id: memberB,
+            file_name: "B 的化验单.jpg",
+            doc_date: "2026-03-01",
+          },
+        ],
+      },
+    ]);
+    await expect(
+      loadHistoricalSources(probe.db, "member-a", "user-a", [bChunk])
+    ).rejects.toBeInstanceOf(CrossMemberLeakError);
   });
 });
