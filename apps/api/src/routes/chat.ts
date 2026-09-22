@@ -211,7 +211,10 @@ export async function runChatTurn(deps: ChatRouteDeps, args: ChatTurnArgs, sink:
   // ---- ①b/①c 会话级来源记忆：整会话引用过的 chunk 并集（突破 HISTORY_MESSAGE_LIMIT），
   // 回查 chunks 当前真值并做成员归属复核。越界即 CrossMemberLeakError 终止本轮，
   // 与 retrieve() 的断言同属「模型调用之前」的阶段。----
-  let historicalSources: RetrievalChunk[];
+  // 初值 [] 使「①b/①c 被挪进条件分支却忘记 return」这类未来重构不会造成
+  // TS 的 use-before-assignment 漏洞：即使赋值分支整体被跳过，也是「无历史来源」
+  // 而非未初始化变量的未定义行为。
+  let historicalSources: RetrievalChunk[] = [];
   try {
     historicalSources = await loadHistoricalSources(
       db,
