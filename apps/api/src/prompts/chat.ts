@@ -46,6 +46,11 @@ export interface SystemPromptInput {
   /** 已确认可作为引用来源的片段（调用方过滤过），按检索相关度降序。 */
   chunks: RetrievalChunk[];
   hasPersonalData: boolean;
+  /**
+   * 本会话此前轮次已引用过、仍有效的来源（Task 3 回查结果），与本轮 chunks 无重叠。
+   * 排在本轮命中之后：本轮检索结果优先展示，历史来源作为补充。
+   */
+  historicalSources?: RetrievalChunk[];
 }
 
 /** 出生日期 → 周岁；缺失、格式非法或未来日期一律返回 null（脏数据不渲染负年龄）。 */
@@ -208,11 +213,11 @@ function noPersonalDataSection(): string {
 
 /**
  * 组装唯一的一条 system message：身份与边界条款 → 回答要求 → 成员画像 →
- * 结构化指标 / 资料片段（或无资料声明）。历史消息与当前问题由 chat-context 作为独立
- * message 追加在其后（规格 5.2 的注入次序）。
+ * 结构化指标 / 资料片段（或无资料声明）→【此前引用的资料】与一致性条款。
+ * 历史消息与当前问题由 chat-context 作为独立 message 追加在其后（规格 5.2 的注入次序）。
  */
 export function buildSystemPrompt(input: SystemPromptInput): string {
-  const { member, factGroups, chunks, hasPersonalData } = input;
+  const { member, factGroups, chunks, hasPersonalData, historicalSources = [] } = input;
   const sections: string[] = [
     boundaryLines(member, hasPersonalData).join("\n"),
     answerRules(hasPersonalData),
@@ -226,6 +231,12 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     if (facts) sections.push(facts);
     const semantic = chunksSection(chunks);
     if (semantic) sections.push(semantic);
+    // 历史来源排在本轮命中之后：本轮检索结果优先展示，历史来源作为补充。
+    const historical = historicalSourcesSection(historicalSources);
+    if (historical) {
+      sections.push(historical);
+      sections.push(sourceContinuityRules());
+    }
   }
 
   return sections.join("\n\n");

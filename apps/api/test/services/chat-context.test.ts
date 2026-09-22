@@ -720,3 +720,94 @@ describe("sourceContinuityRules", () => {
     expect(rules).toContain("不存在");
   });
 });
+
+describe("buildChatPrompt · 历史来源注入（会话来源记忆）", () => {
+  it("历史来源并入引用白名单，模型可合法引用它", () => {
+    const context = buildChatPrompt({
+      member: makeMember(),
+      retrieval: makeRetrieval(),
+      history: [],
+      question: "我心律正常吗",
+      historicalSources: [makeChunk({ chunk_id: "doc-a:3", text: "窦性心律不齐" })],
+    });
+
+    expect(context.sources.has("doc-a:3")).toBe(true);
+    const system = context.messages[0].content;
+    expect(system).toContain("此前引用的资料");
+    expect(system).toContain("窦性心律不齐");
+  });
+
+  it("本轮命中与历史来源重叠时只展示一次，且本轮版本优先", () => {
+    // 同一个 chunk_id：本轮命中文本 vs 历史来源文本不同（模拟 reparse 后变化）
+    const context = buildChatPrompt({
+      member: makeMember(),
+      retrieval: makeRetrieval({ chunks: [makeChunk({ chunk_id: "doc-a:0", text: "本轮最新文本" })] }),
+      history: [],
+      question: "问",
+      historicalSources: [makeChunk({ chunk_id: "doc-a:0", text: "旧快照文本" })],
+    });
+
+    const system = context.messages[0].content;
+    expect(system).toContain("本轮最新文本");
+    expect(system).not.toContain("旧快照文本");
+    // 只出现一次（不在两个 section 里重复）
+    expect(system.split("[doc-a:0]").length - 1).toBe(1);
+  });
+
+  it("本轮检索为空但有有效历史来源时，不走无资料声明", () => {
+    const context = buildChatPrompt({
+      member: makeMember(),
+      retrieval: makeRetrieval({ chunks: [], hasPersonalData: false }),
+      history: [],
+      question: "我心律正常吗",
+      historicalSources: [makeChunk({ chunk_id: "doc-a:3", text: "窦性心律不齐" })],
+    });
+
+    expect(context.hasPersonalData).toBe(true);
+    const system = context.messages[0].content;
+    // 正向钉住「没走无资料分支」+「走了有资料分支」，否则上面的 not.toContain 会真空通过
+    expect(system).not.toContain("本次尚未检索到该成员的个人健康资料");
+    expect(system).toContain("此前引用的资料");
+    // 有可引用来源 ⇒ 公布 cite 语法（零来源两层防御不被破坏）
+    expect(system).toContain("<cite");
+  });
+
+  it("本轮与历史来源都为空时仍走零来源两层防御（不出现 <cite 字样）", () => {
+    const context = buildChatPrompt({
+      member: makeMember(),
+      retrieval: makeRetrieval({ chunks: [], facts: [], hasPersonalData: false }),
+      history: [],
+      question: "你好",
+    });
+
+    expect(context.hasPersonalData).toBe(false);
+    const system = context.messages[0].content;
+    expect(system).not.toContain("<cite");
+    // 正向钉住「确实走了无资料分支」：否则 not.toContain 可能因别的原因真空通过
+    expect(system).toContain("本次尚未检索到该成员的个人健康资料");
+  });
+
+  it("无 historicalSources 入参时行为与改动前完全一致（向后兼容）", () => {
+    const context = buildChatPrompt({
+      member: makeMember(),
+      retrieval: makeRetrieval({ chunks: [makeChunk()] }),
+      history: [],
+      question: "问",
+    });
+
+    expect(context.messages[0].content).not.toContain("此前引用的资料");
+    expect(context.sources.has("doc-a:0")).toBe(true);
+  });
+
+  it("历史来源为空数组时不渲染该 section", () => {
+    const context = buildChatPrompt({
+      member: makeMember(),
+      retrieval: makeRetrieval({ chunks: [makeChunk()] }),
+      history: [],
+      question: "问",
+      historicalSources: [],
+    });
+
+    expect(context.messages[0].content).not.toContain("此前引用的资料");
+  });
+});

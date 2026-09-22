@@ -32,6 +32,8 @@ export interface BuildChatPromptInput {
   /** 会话的完整历史（存储与 UI 不截断）；模型上下文只取最近 HISTORY_MESSAGE_LIMIT 条。 */
   history: Message[];
   question: string;
+  /** 本会话此前轮次引用过、仍有效的来源（整会话并集，突破 HISTORY_MESSAGE_LIMIT）。 */
+  historicalSources?: RetrievalChunk[];
 }
 
 /**
@@ -94,16 +96,28 @@ function compareFactsRecentFirst(a: RetrievalFact, b: RetrievalFact): number {
  * 最近 10 轮历史 → 当前问题。返回的 sources 是本轮引用白名单。
  */
 export function buildChatPrompt(input: BuildChatPromptInput): ChatPromptContext {
-  const { member, retrieval, history, question } = input;
+  const { member, retrieval, history, question, historicalSources = [] } = input;
   assertMemberScope(member.id, retrieval, history);
 
-  const sources = buildCitationSources(member.id, retrieval.chunks);
+  // 白名单合并：本轮命中优先。历史来源里与本轮 chunk_id 重叠的丢弃——
+  // 本轮的 score 与元数据是最新检索结果，且该 chunk 只应在【资料片段】出现一次。
+  const currentIds = new Set(retrieval.chunks.map((chunk) => chunk.chunk_id));
+  const historicalOnly = historicalSources.filter((chunk) => !currentIds.has(chunk.chunk_id));
+  const merged = [...retrieval.chunks, ...historicalOnly];
+
+  const sources = buildCitationSources(member.id, merged);
   // prompt 只公布真正可引用的片段 id：不给模型看它无法合法引用的来源。
-  const citableChunks = retrieval.chunks.filter((chunk) => sources.has(chunk.chunk_id));
+  const citableChunks = merged.filter((chunk) => sources.has(chunk.chunk_id));
   const factGroups = groupFacts(retrieval.facts, citableChunks);
-  // 「参考了个人档案」只以真正进入 prompt 的资料为准：命中片段全部构不成合法引用时，
-  // 必须仍走无资料声明，否则模型会在没有任何资料的情况下以为自己看过档案。
-  const hasPersonalData = retrieval.hasPersonalData && (factGroups.length > 0 || citableChunks.length > 0);
+  // 「参考了个人档案」以真正进入 prompt 的资料为准：本轮命中为空但会话此前引用过
+  // 有效来源时仍算有资料，否则模型会在明明看过档案的情况下声明「未检索到资料」。
+  const historicalCitable = historicalOnly.filter((chunk) => sources.has(chunk.chunk_id));
+  // 「参考了个人档案」以真正进入 prompt 的资料为准。刻意用「或」而不是
+  // `retrieval.hasPersonalData && (...)`：本轮检索为空但会话此前引用过有效来源时，
+  // 模型确实看过档案，此时若以 retrieval.hasPersonalData 为准就会声明「未检索到资料」——
+  // 那是假的。反向（本轮有命中却 retrieval.hasPersonalData=false）不可能发生，
+  // 因为 retrieval 的 hasPersonalData 定义就是 facts/chunks 非空。
+  const hasPersonalData = factGroups.length > 0 || citableChunks.length > 0 || historicalCitable.length > 0;
 
   const messages: LLMMessage[] = [
     {
@@ -111,8 +125,10 @@ export function buildChatPrompt(input: BuildChatPromptInput): ChatPromptContext 
       content: buildSystemPrompt({
         member,
         factGroups,
-        chunks: citableChunks,
+        // 只把本轮命中的那些交给【资料片段】：历史来源单独占一节，避免同一 chunk 重复出现。
+        chunks: citableChunks.filter((chunk) => currentIds.has(chunk.chunk_id)),
         hasPersonalData,
+        historicalSources: historicalCitable,
       }),
     },
   ];
