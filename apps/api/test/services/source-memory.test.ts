@@ -228,7 +228,32 @@ describe("loadHistoricalSources", () => {
     expect(probe.statements).toHaveLength(0);
   });
 
-  it("按当前真值返回 chunk 全文与元数据，而不是 messages 里的快照", async () => {
+  it("SQL 谓词五项齐全（c.id IN + c.member_id + d.member_id + d.user_id + parse_status）", async () => {
+    // 这条钉的是「谓词一项都不能少」本身，用的是仓库既有手法：对 prepare 到的
+    // SQL 文本做**肯定式**断言（retrieval.test.ts 的空命中用例同款）。
+    //
+    // 为什么需要它：删掉 `c.id IN (...)` 是**等价变异**——输出循环按入参
+    // chunkIds 逐个 `byId.get()` 再 push，SQL 多返回的行根本到不了输出，所以
+    // 任何基于返回值的断言都抓不住它。`c.id IN` 的价值在别处：它是**只把被引用
+    // 的 chunk 读出来**的契约，少了它就会把该成员全部可检索 chunk 拉进内存与
+    // 后续 prompt 组装（不串档，但 token 与相关性契约被破坏）。
+    const probe = createDbProbe(env.DB);
+
+    await loadHistoricalSources(probe.db, "member-a", "user-a", ["doc-a:0"]);
+
+    expect(probe.statements).toHaveLength(1);
+    const sql = probe.statements[0];
+    // JOIN 形状：必须是 chunks JOIN documents，不能退化成单表查询。
+    expect(sql).toMatch(/FROM\s+chunks\s+c\s+JOIN\s+documents\s+d\s+ON\s+d\.id\s*=\s*c\.document_id/i);
+    // 谓词逐项在场（正则容忍空白差异，但不容许整条消失）。
+    expect(sql).toMatch(/c\.id\s+IN\s*\(/i);
+    expect(sql).toMatch(/c\.member_id\s*=\s*\?/i);
+    expect(sql).toMatch(/d\.member_id\s*=\s*\?/i);
+    expect(sql).toMatch(/d\.user_id\s*=\s*\?/i);
+    expect(sql).toMatch(/d\.parse_status\s+IN\s*\(/i);
+  });
+
+  it("按 chunks 表当前真值返回全文与元数据", async () => {
     await seedUser("user-a");
     await seedMember({ id: "member-a", userId: "user-a", name: "妈妈" });
     await seedDocument({ id: "doc-a", memberId: "member-a", userId: "user-a", parseStatus: "done" });
@@ -249,7 +274,31 @@ describe("loadHistoricalSources", () => {
     expect(sources[0].doc_name).toBe("化验单.jpg");
     expect(sources[0].doc_date).toBe("2026-03-01");
     expect(sources[0].member_id).toBe("member-a");
+    // 偏移取 D1 真值：Task 5 的引用窗口按 char_start/char_end 回原文高亮，
+    // 取错（或取成 citations 快照里的旧值）会高亮错位但不报任何错。
+    expect(sources[0].char_start).toBe(0);
+    expect(sources[0].char_end).toBe(40);
     expect(sources[0].score).toBe(0);
+  });
+
+  it("doc_date 为 NULL 的文档，doc_date 原样返回 null（不塌成空串）", async () => {
+    await seedUser("user-a");
+    await seedMember({ id: "member-a", userId: "user-a", name: "妈妈" });
+    await seedDocument({
+      id: "doc-a",
+      memberId: "member-a",
+      userId: "user-a",
+      parseStatus: "done",
+      docDate: null,
+    });
+    await seedChunk({ documentId: "doc-a", memberId: "member-a", seq: 0, text: "无就诊日期的记录" });
+
+    const sources = await loadHistoricalSources(env.DB, "member-a", "user-a", ["doc-a:0"]);
+
+    // RetrievalChunk.doc_date 是 string | null。Task 5 的引用卡片会直接渲染它，
+    // 所以必须原样透传 NULL，不能被 `?? ""` 之类的兜底悄悄变成空串。
+    expect(sources).toHaveLength(1);
+    expect(sources[0].doc_date).toBeNull();
   });
 
   it("文档已删除 / 非可检索状态的 chunk 静默跳过，不越界", async () => {
@@ -260,6 +309,12 @@ describe("loadHistoricalSources", () => {
     // doc-b 状态为 failed ⇒ 不可检索
     await seedDocument({ id: "doc-b", memberId: "member-a", userId: "user-a", parseStatus: "failed" });
     await seedChunk({ documentId: "doc-b", memberId: "member-a", seq: 0, text: "解析失败" });
+    // doc-c 完全合法（本成员、可检索）但**没被本会话引用过**，所以不在入参里。
+    // 它防的是「WHERE 子句整体失效导致全表命中」这种粗坏。注意 `c.id IN (...)`
+    // 的契约由上面那条 SQL 文本用例钉——删掉 IN 是等价变异（输出循环按入参
+    // 逐个 get，SQL 多返回的行到不了输出），返回值断言抓不住它。
+    await seedDocument({ id: "doc-c", memberId: "member-a", userId: "user-a", parseStatus: "done" });
+    await seedChunk({ documentId: "doc-c", memberId: "member-a", seq: 0, text: "没被本轮引用过的历史片段" });
     // doc-gone 压根不存在（文档已删 / reparse 后 seq 变化）
 
     const sources = await loadHistoricalSources(
@@ -269,8 +324,10 @@ describe("loadHistoricalSources", () => {
       ["doc-a:0", "doc-b:0", "doc-gone:0"]
     );
 
-    // 缺行不是越界：只返回可检索那个，绝不抛错
+    // 缺行不是越界：只返回可检索那个，绝不抛错。
+    // 集合非空（doc-a:0 作正对照）再断言内容，避免「真空通过」。
     expect(sources.map((s) => s.chunk_id)).toEqual(["doc-a:0"]);
+    expect(JSON.stringify(sources)).not.toContain("没被本轮引用过的历史片段");
   });
 
   it("chunks.member_id 属他人的脏行：谓词先挡住，绕过谓词的伪造行抛 CrossMemberLeakError", async () => {
@@ -315,6 +372,40 @@ describe("loadHistoricalSources", () => {
       },
     ]);
     const leaked = loadHistoricalSources(probe.db, "member-a", "user-a", ["doc-b:0"]);
+    await expect(leaked).rejects.toBeInstanceOf(CrossMemberLeakError);
+    await expect(leaked).rejects.toMatchObject({
+      code: "CROSS_MEMBER_LEAK",
+      expectedMemberId: "member-a",
+      actualMemberId: "member-b",
+    });
+  });
+
+  it("chunks.member_id 脏、documents.member_id 干净的伪造行 → 钉住 row.member_id 断言不被 doc_member_id 遮蔽", async () => {
+    // 上面那条的伪造行两个成员列**同时**脏 ⇒ `:130` 的 chunks 断言与 `:131` 的
+    // documents 断言互为备份，删掉任一条、把 `!==` 反写成 `===`、或把 `:130` 的
+    // throw 改成报 `row.doc_member_id`，另一条断言照样抛错、`rejects` 仍满足。
+    // 本用例把伪造行改成**只脏 chunks 侧**（documents 侧干净），使两条断言必须
+    // 各自证明自己：删 `:130` → 不抛错 → 红；反写 `===` → 干净行反被丢 → 红；
+    // 报错列改成 doc_member_id → actualMemberId 变成 member-a !== "member-b" → 红。
+    const probe = createDbProbe(env.DB, [
+      {
+        match: "FROM chunks c",
+        results: [
+          {
+            id: "doc-z:0",
+            document_id: "doc-z",
+            member_id: "member-b",
+            text: "他人的乙肝表面抗体 320",
+            char_start: 0,
+            char_end: 10,
+            doc_member_id: "member-a",
+            file_name: "化验单.jpg",
+            doc_date: "2026-03-01",
+          },
+        ],
+      },
+    ]);
+    const leaked = loadHistoricalSources(probe.db, "member-a", "user-a", ["doc-z:0"]);
     await expect(leaked).rejects.toBeInstanceOf(CrossMemberLeakError);
     await expect(leaked).rejects.toMatchObject({
       code: "CROSS_MEMBER_LEAK",

@@ -98,6 +98,11 @@ function placeholders(count: number): string {
  * 输出保持调用方给的 chunkIds 顺序——该顺序即 collectSessionChunkIds 产出的
  * 「较新引用优先」，本函数只做真值回填，不重排、不排序、不做相关度判断
  * （故 score 恒 0）。
+ *
+ * **契约：调用方保证 chunkIds 已去重**。collectSessionChunkIds 天然去重故当前
+ * 不可达，但本函数的输出循环按入参逐个 push，重复入参会输出重复 chunk。刻意
+ * 不在这里去重：去重会掩盖调用方违规，且让「输出与入参一一对应」这条可断言
+ * 的关系变模糊。
  */
 export async function loadHistoricalSources(
   db: D1Database,
