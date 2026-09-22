@@ -1,4 +1,6 @@
 import type { Message } from "@medory/shared";
+import { RETRIEVABLE_PARSE_STATUSES } from "@medory/shared";
+import { CrossMemberLeakError, type RetrievalChunk } from "./retrieval";
 
 // 会话级来源记忆：把本会话此前轮次已引用过的 chunk 重新送进下一轮 prompt，
 // 使模型不会因本轮语义检索未再次命中而推翻先前已溯源的结论。
@@ -52,4 +54,104 @@ export function collectSessionChunkIds(history: Message[]): string[] {
     .slice(0, SESSION_SOURCE_LIMIT)
     .sort((a, b) => a[1] - b[1])
     .map(([chunkId]) => chunkId);
+}
+
+/** loadHistoricalSources 的 D1 行形状：chunks 自身列 + JOIN 出来的 documents 归属与展示列。 */
+interface HistoricalChunkRow {
+  id: string;
+  document_id: string;
+  member_id: string;
+  text: string;
+  char_start: number;
+  char_end: number;
+  /** JOIN 出来的 documents.member_id，与 chunks.member_id 做交叉断言。 */
+  doc_member_id: string;
+  file_name: string;
+  doc_date: string | null;
+}
+
+function placeholders(count: number): string {
+  return Array.from({ length: count }, () => "?").join(", ");
+}
+
+/**
+ * 按 chunk_id 回查历史来源的**当前真值**：chunks JOIN documents，谓词与
+ * retrieval.ts 的 retrieveChunks 完全对齐（`c.id IN (...)` + `c.member_id` +
+ * `d.member_id` + `d.user_id` + 可检索状态），返回行再逐行做归属断言。
+ *
+ * 为什么不信 messages.citations 里存的 quote/偏移：那是写入时快照，文档可能
+ * 已被 reparse（chunk 文本变了、char 偏移错位）或删除。拿不到当前真值就等于
+ * 「这个历史来源已失效」，静默跳过它——绝不把陈旧快照当现状喂给模型。
+ *
+ * **为什么 chunkIds 不可信**：它来自 messages.citations 这个 JSON 快照，
+ * 不受成员隔离规则约束（脏数据、历史 bug、轮内被删除的文档都可能写入他人
+ * chunk_id）。所以谓词一项都不能少：`c.member_id` 挡 chunks 冗余列，
+ * `d.member_id` 与 `d.user_id` 挡 JOIN 回来的文档归属（后者只有谓词能挡，
+ * 运行时断言只比较 member_id），`d.parse_status` 挡不可检索文档。
+ * 即便如此仍要逐行断言——谓词是编译期写死的唯一防线，一旦被改错/绕过就得 fail
+ * closed，绝不能把归属不符的行返回给调用方（第一性约束：宁可报错，不可串档）。
+ *
+ * 缺行不是越界（与 retrieval.ts 同一判据）：chunk_id 查不到只说明来源已失效
+ * （文档已删、状态不可检索、reparse 后 seq 变化），静默跳过即可；越界只由
+ * 「返回了归属不符的行」定义。
+ *
+ * 输出保持调用方给的 chunkIds 顺序——该顺序即 collectSessionChunkIds 产出的
+ * 「较新引用优先」，本函数只做真值回填，不重排、不排序、不做相关度判断
+ * （故 score 恒 0）。
+ */
+export async function loadHistoricalSources(
+  db: D1Database,
+  memberId: string,
+  userId: string,
+  chunkIds: string[],
+): Promise<RetrievalChunk[]> {
+  // 空集合直接返回：既避免拼出 `IN ()` 这种非法 SQL，也省掉一次没有意义的往返。
+  if (chunkIds.length === 0) return [];
+
+  const statuses = [...RETRIEVABLE_PARSE_STATUSES];
+  const rows = await db
+    .prepare(
+      `SELECT c.id, c.document_id, c.member_id, c.text, c.char_start, c.char_end,
+              d.member_id AS doc_member_id, d.file_name, d.doc_date
+         FROM chunks c
+         JOIN documents d ON d.id = c.document_id
+        WHERE c.id IN (${placeholders(chunkIds.length)})
+          AND c.member_id = ?
+          AND d.member_id = ?
+          AND d.user_id = ?
+          AND d.parse_status IN (${placeholders(statuses.length)})`,
+    )
+    .bind(...chunkIds, memberId, memberId, userId, ...statuses)
+    .all<HistoricalChunkRow>();
+
+  const byId = new Map<string, HistoricalChunkRow>();
+  for (const row of rows.results) {
+    // chunks.member_id 与 documents.member_id 都必须与期望成员一致，任一不符立即抛错，
+    // 不静默过滤、不降级、不继续往下走。
+    if (row.member_id !== memberId) throw new CrossMemberLeakError(memberId, row.member_id);
+    if (row.doc_member_id !== memberId) throw new CrossMemberLeakError(memberId, row.doc_member_id);
+    byId.set(row.id, row);
+  }
+
+  // 按调用方给的 chunkIds 顺序输出，保留「较新引用优先」的语义；
+  // 查不到的（已删/不可检索/seq 变化）跳过。
+  const chunks: RetrievalChunk[] = [];
+  for (const chunkId of chunkIds) {
+    const row = byId.get(chunkId);
+    if (!row) continue;
+    chunks.push({
+      chunk_id: row.id,
+      document_id: row.document_id,
+      member_id: row.member_id,
+      text: row.text,
+      doc_name: row.file_name,
+      // doc_date 取 D1 真值，不读 citations 快照（与 retrieval.ts 同一纪律）。
+      doc_date: row.doc_date,
+      char_start: row.char_start,
+      char_end: row.char_end,
+      // 历史来源不参与相关度排序，score 恒 0 以示区分。
+      score: 0,
+    });
+  }
+  return chunks;
 }
