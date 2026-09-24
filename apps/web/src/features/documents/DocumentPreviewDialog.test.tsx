@@ -112,15 +112,17 @@ describe("DocumentPreviewDialog", () => {
     expect(notice).toContain("重新解析");
   });
 
-  it("重新解析按钮渲染在左侧原件区（preview-pane），删除资料在右侧元数据区（meta-pane）", () => {
+  it("重新解析与删除资料都渲染在右侧元数据区（meta-pane）底部，左栏（preview-pane）不承载按钮", () => {
     setDetail(detail({ parse_status: "failed", content_md: null }));
     renderDialog(summary({ parse_status: "failed" }));
 
     const reparseBtn = screen.getByRole("button", { name: "重新解析" });
     const deleteBtn = screen.getByRole("button", { name: "删除资料" });
-    // 左栏（原件预览）底部承载重新解析，右栏（元数据）底部承载删除
-    expect(screen.getByTestId("preview-pane").contains(reparseBtn)).toBe(true);
-    expect(screen.getByTestId("meta-pane").contains(deleteBtn)).toBe(true);
+    const metaPane = screen.getByTestId("meta-pane");
+    expect(metaPane.contains(reparseBtn)).toBe(true);
+    expect(metaPane.contains(deleteBtn)).toBe(true);
+    // 左栏全部留给原件：不再承载重新解析按钮
+    expect(screen.getByTestId("preview-pane").contains(reparseBtn)).toBe(false);
   });
 
   it("failed 提供重新解析按钮并调用 mutation", async () => {
@@ -148,7 +150,7 @@ describe("DocumentPreviewDialog", () => {
     expect(reparseMutate).toHaveBeenCalledWith("doc-1");
   });
 
-  it("重试失败时错误提示就近显示在左栏原件区（preview-pane）", async () => {
+  it("重新解析失败时错误提示就近显示在右栏元数据区（meta-pane）", async () => {
     const user = userEvent.setup();
     setDetail(detail({ parse_status: "failed", content_md: null }));
     renderDialog(summary({ parse_status: "failed" }));
@@ -156,10 +158,8 @@ describe("DocumentPreviewDialog", () => {
 
     await user.click(screen.getByRole("button", { name: "重新解析" }));
 
-    const pane = screen.getByTestId("preview-pane");
+    const pane = screen.getByTestId("meta-pane");
     expect(pane.textContent).toContain("LLM_HTTP_530");
-    // 错误不漂到右栏：meta-pane 里没有这条错误文案
-    expect(screen.getByTestId("meta-pane").textContent).not.toContain("LLM_HTTP_530");
   });
 
   it("删除失败时错误提示就近显示在右栏元数据区（meta-pane）", async () => {

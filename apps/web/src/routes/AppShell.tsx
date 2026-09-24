@@ -179,7 +179,7 @@ export function AppShell() {
                 <button
                   type="button"
                   onClick={() => setCreateOpen(true)}
-                  className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-pill bg-accent px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand"
+                  className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-pill bg-accent px-3 py-2 text-sm text-white transition-colors hover:bg-brand"
                 >
                   <Plus className="h-4 w-4" /> 新建档案
                 </button>

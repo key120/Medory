@@ -78,10 +78,9 @@ export function DocumentPreviewDialog({
         </DialogHeader>
 
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[3fr_2fr] md:overflow-hidden">
-          {/* 左：原件。图片按宽度铺满、纵向可滚动看全（收费凭条这类细长图 object-contain
-              会被压得极小、看不清字），顶部对齐方便从头读。整栏改为 flex-col：
-              原件预览区 flex-1 独立滚动，底部钉一个 shrink-0 操作行承载「重试解析」
-              （居左），方便读原件时随时触发重解析，不必跳到右栏。 */}
+          {/* 左：原件。整栏全部留给图片展示——按宽度铺满、纵向可滚动看全（收费凭条这类细长图
+              object-contain 会被压得看不清字），顶部对齐方便从头读。操作按钮（重新解析 / 删除）
+              都在右栏底部操作行，左栏不再承载任何按钮。 */}
           <div data-testid="preview-pane" className="flex min-h-64 flex-col bg-black/5 md:min-h-0">
             <div className="flex min-h-64 flex-1 justify-center overflow-hidden bg-black/5 p-4 md:min-h-0 md:overflow-y-auto">
               {isImage ? (
@@ -94,29 +93,12 @@ export function DocumentPreviewDialog({
                 <iframe src={fileUrl} title={`${document.file_name} 原件`} className="h-full min-h-96 w-full" />
               )}
             </div>
-
-            {/* 重新解析钉在左栏原件区底部、居左（justify-start）；三种终态（failed/partial/done）
-                都常显示，方便读原件时随时在弹窗内重新触发解析。重试的错误提示就近放在本行，
-                不漂到右栏。 */}
-            {canReparse && (
-              <div className="flex shrink-0 flex-col gap-2 border-t border-black/10 bg-card px-4 py-3">
-                {reparseError && <p className="text-sm text-danger">{reparseError}</p>}
-                <div className="flex items-center justify-start gap-2">
-                  <Button variant="outline" onClick={handleReparse} disabled={reparse.isPending}>
-                    {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
-                    <RotateCcw aria-hidden />
-                    {reparse.isPending ? "解析中…" : "重新解析"}
-                  </Button>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* 右：元数据 + 全文（可滚动） + 固定在本栏底部的操作行。整栏是一个 flex-col：
-              内容区独立滚动，操作 footer shrink-0 钉在本栏底部、不随内容滚动，方便随时
-              删除。窄屏由外层 grid 单一滚动，footer 自然流在内容之后。
-              重试解析已迁到左栏，本行只承载「删除资料」——它是唯一按钮，
-              ml-auto 恒靠右（与迁移前观感一致：即使没有重试按钮也稳定停在右侧）。 */}
+              内容区独立滚动，操作 footer shrink-0 钉在本栏底部、不随内容滚动，方便随时操作。
+              窄屏由外层 grid 单一滚动，footer 自然流在内容之后。左侧「重新解析」、右侧「删除资料」
+              都在这一行——左栏全部留给原件。 */}
           <div data-testid="meta-pane" className="flex min-h-0 flex-col border-t border-black/10 md:border-l md:border-t-0">
             <div className="flex flex-col gap-4 p-6 md:min-h-0 md:flex-1 md:overflow-y-auto">
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
@@ -161,9 +143,11 @@ export function DocumentPreviewDialog({
               )}
             </div>
 
-            {/* 删除操作 footer：钉在右栏底部、不随内容滚动。重试错误提示已随按钮迁到
-                左栏，这里只展示删除相关错误。 */}
+            {/* 操作 footer：钉在右栏底部、不随内容滚动。左侧「重新解析」（failed/partial/done
+                三终态常显、居左），右侧「删除资料」（ml-auto 靠右）。两者的错误提示都就近显示
+                在本行上方。 */}
             <div className="shrink-0 border-t border-black/10 px-6 py-4">
+              {reparseError && <p className="mb-2 text-sm text-danger">{reparseError}</p>}
               {deleteError && <p className="mb-2 text-sm text-danger">{deleteError}</p>}
               {confirmingDelete ? (
                 <div data-testid="delete-confirm" className="rounded-card bg-red-50 p-3">
@@ -181,6 +165,13 @@ export function DocumentPreviewDialog({
                 </div>
               ) : (
                 <div className="flex items-center gap-2">
+                  {canReparse && (
+                    <Button variant="outline" onClick={handleReparse} disabled={reparse.isPending}>
+                      {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
+                      <RotateCcw aria-hidden />
+                      {reparse.isPending ? "解析中…" : "重新解析"}
+                    </Button>
+                  )}
                   <Button
                     variant="ghost"
                     className="ml-auto text-danger hover:text-danger"
