@@ -14,6 +14,28 @@ import type { QueriedVectorMetadata, VectorIndex } from "./vector-index";
 /** 语义层每次检索的向量命中上限（规格 5.1「topK=8」）。 */
 const SEMANTIC_TOP_K = 8;
 
+/**
+ * 命中文档的「小文档全展开」阈值：语义只命中某文档的一个片段（往往是表头/页脚这类散文——
+ * 数值表是纯数字 markdown，与自然语言问句语义距离远，挤不进 topK）时，把该文档**全部**片段
+ * 一并带回，让模型看到同一份报告的数值表与结论。只对 ≤ 此阈值的小文档全展开：多页 PDF 这类
+ * 大文档不展开（直接命中的片段通常已是相关部分，全展开徒增 prompt、稀释相关性）。
+ */
+const EXPAND_DOC_MAX_CHUNKS = 6;
+
+/** 展开后进入上下文的片段总量上限：按文档相关度从高到低填充，护住 prompt 体量。 */
+const MAX_CONTEXT_CHUNKS = 24;
+
+/** abnormal 扫描单次返回的异常 fact 上限（按 fact_date 降序）：护住内存与 prompt 体量。 */
+const ABNORMAL_FACTS_LIMIT = 60;
+
+/**
+ * 「异常意图」关键词。命中即触发 abnormal 扫描：直接按 document_facts.abnormal_flag 取该成员
+ * 全部 high/low 指标，绕开「必须精确命中指标别名 + 趋势词」的 facts 触发门槛——「有没有异常/
+ * 哪些指标偏高」这类问题既不点名具体指标、也无趋势词，却正是要看结构化异常值的场景。
+ * 只认明确的异常字样，不含裸「高/低」（避免「血糖高吗」这类一般问句误触发）。
+ */
+const ABNORMAL_KEYWORDS = ["异常", "偏高", "偏低", "过高", "过低", "超标", "不正常"] as const;
+
 /** 趋势词白名单（规格 5.1 查询路由规则 1）。只认这四个明确词，不做同义扩展或模糊猜测。 */
 const TREND_KEYWORDS = ["变化", "趋势", "对比", "最近"] as const;
 
@@ -275,25 +297,78 @@ async function retrieveFacts(
     .bind(memberId, ...nameNorms, memberId, userId, ...statuses)
     .all<FactRow>();
 
-  return rows.results.map((row) => {
-    // 冗余列 + JOIN 出的文档归属都要与期望成员一致，任一不符即越界（不静默过滤）。
-    if (row.member_id !== memberId) throw new CrossMemberLeakError(memberId, row.member_id);
-    if (row.doc_member_id !== memberId) throw new CrossMemberLeakError(memberId, row.doc_member_id);
-    return {
-      id: row.id,
-      document_id: row.document_id,
-      member_id: row.member_id,
-      name: row.name,
-      name_norm: row.name_norm,
-      value_num: row.value_num,
-      value_text: row.value_text,
-      unit: row.unit,
-      fact_date: row.fact_date,
-      source_quote: row.source_quote,
-      char_start: row.char_start,
-      char_end: row.char_end,
-    };
-  });
+  return rows.results.map((row) => toRetrievalFact(row, memberId));
+}
+
+/**
+ * FactRow → RetrievalFact，并做逐行归属交叉断言（冗余 member_id 列 + JOIN 出的文档归属都要
+ * 与期望成员一致，任一不符即越界，不静默过滤）。趋势层与异常扫描共用，避免两处映射漂移。
+ */
+function toRetrievalFact(row: FactRow, memberId: string): RetrievalFact {
+  if (row.member_id !== memberId) throw new CrossMemberLeakError(memberId, row.member_id);
+  if (row.doc_member_id !== memberId) throw new CrossMemberLeakError(memberId, row.doc_member_id);
+  return {
+    id: row.id,
+    document_id: row.document_id,
+    member_id: row.member_id,
+    name: row.name,
+    name_norm: row.name_norm,
+    value_num: row.value_num,
+    value_text: row.value_text,
+    unit: row.unit,
+    fact_date: row.fact_date,
+    source_quote: row.source_quote,
+    char_start: row.char_start,
+    char_end: row.char_end,
+  };
+}
+
+/** 含异常意图的问题触发 abnormal 扫描（见 ABNORMAL_KEYWORDS）。 */
+function hasAbnormalKeyword(question: string): boolean {
+  return ABNORMAL_KEYWORDS.some((keyword) => question.includes(keyword));
+}
+
+/**
+ * 第 2 层补充：异常指标扫描。按 abnormal_flag ∈ {high, low} 直取该成员的异常 fact
+ * （复用 idx_facts_abnormal 索引）。隔离谓词与运行时断言与 retrieveFacts 完全一致：
+ * f.member_id / d.member_id / d.user_id 三谓词 + 可检索状态 + 逐行归属断言，宁可报错不串档。
+ */
+async function retrieveAbnormalFacts(
+  db: D1Database,
+  memberId: string,
+  userId: string,
+): Promise<RetrievalFact[]> {
+  const statuses = [...RETRIEVABLE_PARSE_STATUSES];
+  const rows = await db
+    .prepare(
+      `SELECT f.id, f.document_id, f.member_id, f.name, f.name_norm, f.value_num, f.value_text, f.unit,
+              f.fact_date, f.source_quote, f.char_start, f.char_end, d.member_id AS doc_member_id
+         FROM document_facts f
+         JOIN documents d ON d.id = f.document_id
+        WHERE f.member_id = ?
+          AND f.abnormal_flag IN ('high', 'low')
+          AND d.member_id = ?
+          AND d.user_id = ?
+          AND d.parse_status IN (${placeholders(statuses.length)})
+        ORDER BY f.fact_date DESC, f.id
+        LIMIT ${ABNORMAL_FACTS_LIMIT}`,
+    )
+    .bind(memberId, memberId, userId, ...statuses)
+    .all<FactRow>();
+
+  return rows.results.map((row) => toRetrievalFact(row, memberId));
+}
+
+/** 合并趋势 facts 与异常 facts：按 id 去重，趋势结果在前、异常独有的追加在后（顺序稳定）。 */
+function mergeFactsById(primary: RetrievalFact[], secondary: RetrievalFact[]): RetrievalFact[] {
+  const seen = new Set(primary.map((fact) => fact.id));
+  const merged = [...primary];
+  for (const fact of secondary) {
+    if (seen.has(fact.id)) continue;
+    seen.add(fact.id);
+    merged.push(fact);
+  }
+  return merged;
 }
 
 /**
@@ -345,65 +420,102 @@ async function retrieveChunks(
   // 空命中直接返回：绝不拼出 `IN ()` 这种非法 SQL，也不做一次无意义的 D1 往返。
   if (validated.length === 0) return [];
 
-  const chunkIds = validated.map((match) => match.chunkId);
+  // 命中文档（去重，保留每个文档的最高命中分与首次出现序）。展开与排序以文档为单位：
+  // 同一份报告的表头 / 数值表 / 页脚要连在一起、按文内位置顺序呈现给模型。
+  const hitScoreById = new Map(validated.map((match) => [match.chunkId, match.score] as const));
+  const docBestScore = new Map<string, number>();
+  const docOrder: string[] = [];
+  for (const match of validated) {
+    if (docBestScore.has(match.documentId)) continue;
+    docBestScore.set(match.documentId, match.score);
+    docOrder.push(match.documentId);
+  }
+
   const statuses = [...RETRIEVABLE_PARSE_STATUSES];
+  const docIds = [...docBestScore.keys()];
+  // 按 document_id 取命中文档的**全部**片段（而非只取命中的那几个 chunk id），据此对小文档全展开。
+  // 隔离谓词与逐行断言保持不变——展开只放宽「取哪些片段」，绝不放宽「取谁的片段」。
   const rows = await db
     .prepare(
       `SELECT c.id, c.document_id, c.member_id, c.text, c.char_start, c.char_end,
               d.member_id AS doc_member_id, d.file_name, d.doc_date
          FROM chunks c
          JOIN documents d ON d.id = c.document_id
-        WHERE c.id IN (${placeholders(chunkIds.length)})
+        WHERE c.document_id IN (${placeholders(docIds.length)})
           AND c.member_id = ?
           AND d.member_id = ?
           AND d.user_id = ?
           AND d.parse_status IN (${placeholders(statuses.length)})`,
     )
-    .bind(...chunkIds, memberId, memberId, userId, ...statuses)
+    .bind(...docIds, memberId, memberId, userId, ...statuses)
     .all<ChunkRow>();
 
-  const byId = new Map<string, ChunkRow>();
+  const byDoc = new Map<string, ChunkRow[]>();
   for (const row of rows.results) {
     // chunks.member_id、documents.member_id 与向量 metadata（已断言等于 memberId）三者必须一致；
-    // 任一不符立即抛错，不静默过滤、不降级。
+    // 断言对**每一条返回行**生效——展开带回的兄弟片段同样受检，不因它不是直接命中就放过。
     if (row.member_id !== memberId) throw new CrossMemberLeakError(memberId, row.member_id);
     if (row.doc_member_id !== memberId) throw new CrossMemberLeakError(memberId, row.doc_member_id);
-    byId.set(row.id, row);
+    const list = byDoc.get(row.document_id);
+    if (list) list.push(row);
+    else byDoc.set(row.document_id, [row]);
   }
 
+  // 按文档相关度（最高命中分）从高到低组织；小文档全展开（值表随表头一并带回），
+  // 大文档只保留直接命中的片段；文档内按文内位置排序，让报告呈阅读顺序。
   // 未返回的命中是被 SQL 谓词正当排除的（不可检索状态、已删除、归属不符），跳过即可——
   // 缺行不是越界，越界只由「返回了归属不符的行」定义。
   const chunks: RetrievalChunk[] = [];
-  for (const match of validated) {
-    const row = byId.get(match.chunkId);
-    if (!row) continue;
-    chunks.push({
-      chunk_id: row.id,
-      document_id: row.document_id,
-      member_id: row.member_id,
-      text: row.text,
-      doc_name: row.file_name,
-      // doc_date 取 D1 的真值：向量 metadata 里无日期时是空字符串占位（indexer.ts），不能外泄。
-      doc_date: row.doc_date,
-      char_start: row.char_start,
-      char_end: row.char_end,
-      score: match.score,
-    });
+  for (const documentId of docOrder) {
+    if (chunks.length >= MAX_CONTEXT_CHUNKS) break;
+    const docChunks = (byDoc.get(documentId) ?? []).sort(
+      (a, b) => a.char_start - b.char_start || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+    if (docChunks.length === 0) continue;
+    // 小文档全展开；大文档（超过阈值）只保留直接命中的片段，避免整份多页 PDF 灌进上下文。
+    const selected =
+      docChunks.length <= EXPAND_DOC_MAX_CHUNKS
+        ? docChunks
+        : docChunks.filter((row) => hitScoreById.has(row.id));
+    const bestScore = docBestScore.get(documentId) ?? 0;
+    for (const row of selected) {
+      if (chunks.length >= MAX_CONTEXT_CHUNKS) break;
+      chunks.push({
+        chunk_id: row.id,
+        document_id: row.document_id,
+        member_id: row.member_id,
+        text: row.text,
+        doc_name: row.file_name,
+        // doc_date 取 D1 的真值：向量 metadata 里无日期时是空字符串占位（indexer.ts），不能外泄。
+        doc_date: row.doc_date,
+        char_start: row.char_start,
+        char_end: row.char_end,
+        // 直接命中片段保留自身命中分；展开带回的兄弟片段用该文档最高命中分。
+        score: hitScoreById.get(row.id) ?? bestScore,
+      });
+    }
   }
   return chunks;
 }
 
 /**
- * 三层检索入口。顺序固定：画像（含 fail closed 的存在性校验）→ facts 趋势层 → 语义层。
- * 画像与 facts 的越界断言都在唯一一次 embedding 之前，因此任何隔离故障都不会先产生模型调用。
+ * 三层检索入口。顺序固定：画像（含 fail closed 的存在性校验）→ facts 层（趋势路径 + 异常扫描）
+ * → 语义层。画像与 facts 的越界断言都在唯一一次 embedding 之前，因此任何隔离故障都不会先产生
+ * 模型调用。
  */
 export async function retrieve(input: RetrieveInput): Promise<RetrievalResult> {
   const { db, index, provider, memberId, userId, question } = input;
 
   const member = await loadMemberProfile(db, memberId, userId);
 
+  // facts 层两条触发路径，都在唯一一次 embedding 之前完成（隔离故障不产生模型调用）：
+  // ① 趋势路径（精确指标别名 + 趋势词）；② 异常扫描（异常意图 → 直取该成员 high/low 指标）。
   const metricKeys = hasTrendKeyword(question) ? collectMetricKeys(question) : [];
-  const facts = await retrieveFacts(db, memberId, userId, metricKeys);
+  const trendFacts = await retrieveFacts(db, memberId, userId, metricKeys);
+  const abnormalFacts = hasAbnormalKeyword(question)
+    ? await retrieveAbnormalFacts(db, memberId, userId)
+    : [];
+  const facts = mergeFactsById(trendFacts, abnormalFacts);
 
   const chunks = await retrieveChunks(db, index, provider, memberId, userId, question);
 

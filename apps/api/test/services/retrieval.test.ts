@@ -112,6 +112,7 @@ async function seedFact(args: {
   name?: string;
   nameNorm: string | null;
   valueNum?: number | null;
+  abnormalFlag?: "high" | "low" | "normal" | null;
   factDate: string;
   sourceQuote?: string;
   charStart?: number | null;
@@ -121,7 +122,7 @@ async function seedFact(args: {
     `INSERT INTO document_facts
        (id, document_id, member_id, category, name, name_norm, value_num, value_text, unit,
         ref_low, ref_high, abnormal_flag, fact_date, source_quote, char_start, char_end)
-     VALUES (?, ?, ?, 'lab', ?, ?, ?, NULL, 'mmol/L', NULL, NULL, NULL, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, 'lab', ?, ?, ?, NULL, 'mmol/L', NULL, NULL, ?, ?, ?, ?, ?)`
   )
     .bind(
       args.id,
@@ -130,6 +131,7 @@ async function seedFact(args: {
       args.name ?? "空腹血糖",
       args.nameNorm,
       args.valueNum ?? null,
+      args.abnormalFlag ?? null,
       args.factDate,
       args.sourceQuote ?? "空腹血糖 8.9",
       args.charStart ?? 0,
@@ -705,5 +707,172 @@ describe("retrieve · 运行时越界断言（D1 探针，绕过 SQL 双过滤�
     expect(probe.overrideHits()).toBe(1);
     // 越界即抛，绝不继续走语义层
     expect(deps.provider.embedCalls).toEqual([]);
+  });
+});
+
+describe("retrieve · 异常指标扫描（含异常意图的问题走 abnormal_flag 直取）", () => {
+  it("含「异常」的问题直接返回 high/low 的 facts，排除 normal 与未标注", async () => {
+    await seedTwoMembers();
+    await seedDocument({ id: "doc-a", memberId: MEMBER_A, userId: USER, parseStatus: "done" });
+    await seedFact({ id: "f-high", documentId: "doc-a", memberId: MEMBER_A, name: "超敏C反应蛋白", nameNorm: null, abnormalFlag: "high", factDate: "2026-09-20" });
+    await seedFact({ id: "f-low", documentId: "doc-a", memberId: MEMBER_A, name: "血钾", nameNorm: null, abnormalFlag: "low", factDate: "2026-09-19" });
+    await seedFact({ id: "f-normal", documentId: "doc-a", memberId: MEMBER_A, name: "白细胞", nameNorm: null, abnormalFlag: "normal", factDate: "2026-09-20" });
+    await seedFact({ id: "f-null", documentId: "doc-a", memberId: MEMBER_A, name: "身高", nameNorm: null, abnormalFlag: null, factDate: "2026-09-20" });
+    const deps = createDeps();
+
+    const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "这次化验单有没有异常" });
+
+    expect(result.facts.map((f) => f.id).sort()).toEqual(["f-high", "f-low"]);
+    expect(result.hasPersonalData).toBe(true);
+  });
+
+  it("没有异常意图（也无趋势/指标）的问题不触发 abnormal 扫描", async () => {
+    await seedTwoMembers();
+    await seedDocument({ id: "doc-a", memberId: MEMBER_A, userId: USER, parseStatus: "done" });
+    await seedFact({ id: "f-high", documentId: "doc-a", memberId: MEMBER_A, nameNorm: null, abnormalFlag: "high", factDate: "2026-09-20" });
+    const deps = createDeps();
+
+    const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "帮我介绍下这位成员" });
+
+    expect(result.facts).toEqual([]);
+  });
+
+  it("abnormal 扫描只取可检索状态（done/partial）文档的 facts", async () => {
+    await seedTwoMembers();
+    for (const status of ["done", "partial", "failed", "pending", "processing", "deleting"]) {
+      await seedDocument({ id: `doc-${status}`, memberId: MEMBER_A, userId: USER, parseStatus: status });
+      await seedFact({ id: `f-${status}`, documentId: `doc-${status}`, memberId: MEMBER_A, nameNorm: null, abnormalFlag: "high", factDate: "2026-09-20" });
+    }
+    const deps = createDeps();
+
+    const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "哪些指标异常" });
+
+    expect(result.facts.map((f) => f.id).sort()).toEqual(["f-done", "f-partial"]);
+  });
+  it("abnormal 扫描挡住 documents.user_id 属他人的脏行", async () => {
+    await seedTwoMembers();
+    await seedUser(OTHER_USER);
+    // 正对照：本人一条干净的异常 fact。没有它，谓词失效也会「恰好」只剩脏行外的空集，无法区分。
+    await seedDocument({ id: "doc-clean", memberId: MEMBER_A, userId: USER, parseStatus: "done" });
+    await seedFact({ id: "f-clean", documentId: "doc-clean", memberId: MEMBER_A, nameNorm: null, abnormalFlag: "high", factDate: "2026-09-19" });
+    // member_id 仍是本人，但文档冗余 user_id 属他人；日期更新，谓词失效时它会排到首位。
+    await seedDocument({ id: "doc-dirty", memberId: MEMBER_A, userId: OTHER_USER, parseStatus: "done" });
+    await seedFact({ id: "f-dirty", documentId: "doc-dirty", memberId: MEMBER_A, nameNorm: null, abnormalFlag: "high", factDate: "2026-09-25" });
+    const deps = createDeps();
+
+    const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "有没有异常指标" });
+
+    expect(result.facts.map((f) => f.id)).toEqual(["f-clean"]);
+    const alive = await env.DB.prepare("SELECT id FROM document_facts WHERE id = 'f-dirty'").first();
+    expect(alive).not.toBeNull();
+  });
+
+  it("abnormal facts 行 member_id 越界 → 抛 CrossMemberLeakError（运行时断言，绕过 SQL 谓词）", async () => {
+    await seedTwoMembers();
+    const probe = createDbProbe(env.DB, [
+      {
+        match: "FROM document_facts",
+        results: [
+          {
+            id: "f-b",
+            document_id: "doc-b",
+            member_id: MEMBER_B,
+            name: "超敏C反应蛋白",
+            name_norm: null,
+            value_num: 69.87,
+            value_text: null,
+            unit: "mg/L",
+            fact_date: "2026-09-20",
+            source_quote: "超敏C反应蛋白 69.87",
+            char_start: 0,
+            char_end: 9,
+            doc_member_id: MEMBER_B,
+          },
+        ],
+      },
+    ]);
+    const deps = createDeps(probe.db);
+
+    // 问题只含异常意图、无趋势词/指标 ⇒ 趋势 facts 层不发查询，只有 abnormal 扫描命中探针。
+    await expect(
+      retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "有没有异常" })
+    ).rejects.toMatchObject({ code: "CROSS_MEMBER_LEAK", expectedMemberId: MEMBER_A, actualMemberId: MEMBER_B });
+    expect(probe.overrideHits()).toBe(1);
+    expect(deps.provider.embedCalls).toEqual([]);
+  });
+});
+describe("retrieve · 命中文档的片段展开（小文档回带兄弟片段）", () => {
+  it("命中小文档的一个片段时回带同文档全部片段（值表也随之带上）", async () => {
+    await seedTwoMembers();
+    await seedDocument({ id: "doc-a", memberId: MEMBER_A, userId: USER, parseStatus: "done", fileName: "化验单.jpg" });
+    // seq0 表头（无数值）、seq1 数值表、seq2 页脚；只有表头有向量命中。
+    await seedChunk({ documentId: "doc-a", memberId: MEMBER_A, seq: 0, text: "南京小行医院检验报告单 检查项目：血细胞分析", charStart: 0, charEnd: 22 });
+    await seedChunk({ documentId: "doc-a", memberId: MEMBER_A, seq: 1, text: "超敏C反应蛋白 69.87 ↑ mg/L 0-10", charStart: 22, charEnd: 50 });
+    await seedChunk({ documentId: "doc-a", memberId: MEMBER_A, seq: 2, text: "送检医师：黄静 采集时间：2026-09-20", charStart: 50, charEnd: 74 });
+    const deps = createDeps();
+    deps.index.queryMatches = [
+      { id: "doc-a:0", score: 0.9, metadata: { member_id: MEMBER_A, document_id: "doc-a", doc_date: "2026-03-01" } },
+    ];
+
+    const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "看下这份报告" });
+
+    expect(result.chunks.map((c) => c.chunk_id)).toEqual(["doc-a:0", "doc-a:1", "doc-a:2"]);
+    // 关键：值表片段（seq1）此前从未命中，靠展开被带上。
+    expect(result.chunks.some((c) => c.text.includes("69.87"))).toBe(true);
+  });
+
+  it("大文档（片段数超过展开阈值）不展开，只保留命中片段", async () => {
+    await seedTwoMembers();
+    await seedDocument({ id: "doc-big", memberId: MEMBER_A, userId: USER, parseStatus: "done" });
+    for (let seq = 0; seq < 7; seq += 1) {
+      await seedChunk({ documentId: "doc-big", memberId: MEMBER_A, seq, text: `第 ${seq} 段`, charStart: seq * 10, charEnd: seq * 10 + 5 });
+    }
+    const deps = createDeps();
+    deps.index.queryMatches = [
+      { id: "doc-big:3", score: 0.9, metadata: { member_id: MEMBER_A, document_id: "doc-big", doc_date: "2026-03-01" } },
+    ];
+
+    const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "检查" });
+
+    expect(result.chunks.map((c) => c.chunk_id)).toEqual(["doc-big:3"]);
+  });
+  it("展开只在命中文档内，不波及未命中文档", async () => {
+    await seedTwoMembers();
+    await seedDocument({ id: "doc-a", memberId: MEMBER_A, userId: USER, parseStatus: "done" });
+    await seedChunk({ documentId: "doc-a", memberId: MEMBER_A, seq: 0, text: "A 命中片段", charStart: 0, charEnd: 6 });
+    await seedChunk({ documentId: "doc-a", memberId: MEMBER_A, seq: 1, text: "A 兄弟片段", charStart: 6, charEnd: 12 });
+    await seedDocument({ id: "doc-c", memberId: MEMBER_A, userId: USER, parseStatus: "done" });
+    await seedChunk({ documentId: "doc-c", memberId: MEMBER_A, seq: 0, text: "C 未命中片段", charStart: 0, charEnd: 7 });
+    const deps = createDeps();
+    deps.index.queryMatches = [
+      { id: "doc-a:0", score: 0.9, metadata: { member_id: MEMBER_A, document_id: "doc-a", doc_date: "2026-03-01" } },
+    ];
+
+    const result = await retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "检查" });
+
+    expect(result.chunks.map((c) => c.chunk_id)).toEqual(["doc-a:0", "doc-a:1"]);
+    expect(JSON.stringify(result)).not.toContain("C 未命中片段");
+  });
+
+  it("展开返回的兄弟片段 member_id 越界 → 抛 CrossMemberLeakError（断言覆盖全部返回行，不止命中行）", async () => {
+    await seedTwoMembers();
+    const probe = createDbProbe(env.DB, [
+      {
+        match: "FROM chunks",
+        results: [
+          { id: "doc-a:0", document_id: "doc-a", member_id: MEMBER_A, text: "A 的命中片段", char_start: 0, char_end: 6, doc_member_id: MEMBER_A, file_name: "A.jpg", doc_date: "2026-03-01" },
+          { id: "doc-a:1", document_id: "doc-a", member_id: MEMBER_B, text: "越界兄弟片段", char_start: 6, char_end: 12, doc_member_id: MEMBER_B, file_name: "A.jpg", doc_date: "2026-03-01" },
+        ],
+      },
+    ]);
+    const deps = createDeps(probe.db);
+    deps.index.queryMatches = [
+      { id: "doc-a:0", score: 0.9, metadata: { member_id: MEMBER_A, document_id: "doc-a", doc_date: "2026-03-01" } },
+    ];
+
+    await expect(
+      retrieve({ ...deps, memberId: MEMBER_A, userId: USER, question: "检查" })
+    ).rejects.toMatchObject({ code: "CROSS_MEMBER_LEAK", expectedMemberId: MEMBER_A, actualMemberId: MEMBER_B });
+    expect(probe.overrideHits()).toBe(1);
   });
 });
