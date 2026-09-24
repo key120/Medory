@@ -489,26 +489,29 @@ describe("DocumentGrid 批量管理工具栏（2026-09-21 细化）", () => {
     }
   });
 
-  it("解析/下载/删除三个按钮均为白填充 + 浅灰边框，仅删除文字为红", async () => {
+  it("解析/下载为白填充+浅灰边框；删除为白填充+红色边框+红字", async () => {
     const user = userEvent.setup();
     renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
     await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
 
-    for (const name of ["解析", "下载", "删除"]) {
+    // 解析/下载：白底 + 浅灰边框，覆盖掉 outline 变体自带的绿描边/绿字
+    for (const name of ["解析", "下载"]) {
       const className = actionButton(name).className;
       expect(className).toContain("bg-card");
       expect(className).toContain("border-black/15");
-      // outline 变体自带绿色描边与绿字，必须已被覆盖掉
       expect(className).not.toContain("border-accent");
       expect(className).not.toContain("text-accent");
+      expect(className).toContain("text-ink");
     }
 
-    // 删除仍是红字，且 hover 不能被 outline 的 hover:text-white 翻成白字
+    // 删除：白底 + 红色边框 + 红字，且 hover 不能被 outline 的 hover:text-white 翻成白字
     const remove = actionButton("删除").className;
+    expect(remove).toContain("bg-card");
+    expect(remove).toContain("border-danger");
+    expect(remove).not.toContain("border-black/15");
     expect(remove).toContain("text-danger");
     expect(remove).toContain("hover:text-danger");
     expect(remove).not.toContain("text-ink");
-    expect(actionButton("解析").className).toContain("text-ink");
   });
 
   it("三个操作按钮间距 10px（gap-2.5）", async () => {

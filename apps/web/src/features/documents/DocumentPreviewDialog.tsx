@@ -41,7 +41,10 @@ export function DocumentPreviewDialog({
   const fileUrl = `/api/members/${memberId}/documents/${document.id}/file`;
   const isImage = document.mime_type.startsWith("image/");
   const status = detail?.parse_status ?? document.parse_status;
-  const canReparse = status === "failed" || status === "partial";
+  // 三种终态都允许在弹窗内重新解析（与批量入口对 done 的放宽对齐，见「解析流水线的不变式」——
+  // reparse 后端接受 failed/partial/done）；pending/processing/deleting 是进行中/过渡态，
+  // 后端会 409 REPARSE_NOT_ALLOWED，故这些状态下不展示按钮。
+  const canReparse = status === "failed" || status === "partial" || status === "done";
   const parseError = detail?.parse_error ?? document.parse_error;
 
   async function handleDelete() {
@@ -92,9 +95,9 @@ export function DocumentPreviewDialog({
               )}
             </div>
 
-            {/* 重试解析钉在左栏原件区底部、居左（justify-start）；canReparse 语义不变
-                （仅 failed/partial，与批量入口对 done 的放宽解耦，见 spec §1）。
-                重试的错误提示就近放在本行，不漂到右栏。 */}
+            {/* 重新解析钉在左栏原件区底部、居左（justify-start）；三种终态（failed/partial/done）
+                都常显示，方便读原件时随时在弹窗内重新触发解析。重试的错误提示就近放在本行，
+                不漂到右栏。 */}
             {canReparse && (
               <div className="flex shrink-0 flex-col gap-2 border-t border-black/10 bg-card px-4 py-3">
                 {reparseError && <p className="text-sm text-danger">{reparseError}</p>}
@@ -102,7 +105,7 @@ export function DocumentPreviewDialog({
                   <Button variant="outline" onClick={handleReparse} disabled={reparse.isPending}>
                     {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
                     <RotateCcw aria-hidden />
-                    {reparse.isPending ? "解析中…" : "重试解析"}
+                    {reparse.isPending ? "解析中…" : "重新解析"}
                   </Button>
                 </div>
               </div>
@@ -126,7 +129,7 @@ export function DocumentPreviewDialog({
 
               {status === "partial" && (
                 <p role="note" className="rounded-card bg-amber-50 p-3 text-sm text-amber-900">
-                  全文已保存，问答与检索均可正常使用；如需补全，可重试解析，或换一张更清晰的照片重新上传。
+                  全文已保存，问答与检索均可正常使用；如需补全，可重新解析，或换一张更清晰的照片重新上传。
                 </p>
               )}
               {status === "failed" && (

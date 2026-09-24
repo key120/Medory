@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Citation, Message } from "@medory/shared";
 import { mergeVisibleMessages, MessageList } from "./MessageList";
@@ -128,6 +128,29 @@ describe("MessageList", () => {
     render(<MessageList messages={[]} draft={null} isStreaming={false} />);
 
     expect(screen.queryByText(/正在思考/)).toBeNull();
+  });
+
+  it("传入 thinkingStartedAt 时显示动态思考秒数，随时间递增（秒数 aria-hidden，不进 aria-live 播报）", () => {
+    vi.useFakeTimers();
+    try {
+      const started = Date.now();
+      render(<MessageList messages={[]} draft="" isStreaming thinkingStartedAt={started} />);
+
+      const status = screen.getByRole("status");
+      expect(status.textContent).toContain("正在思考");
+      expect(status.textContent).toContain("0s");
+
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(screen.getByRole("status").textContent).toContain("5s");
+
+      // 秒数是纯装饰：aria-hidden，无障碍名保持「正在思考」，不因每秒变化反复播报
+      const seconds = screen.getByText(/（\d+s）/);
+      expect(seconds.getAttribute("aria-hidden")).toBe("true");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("服务端 assistant 行落地后立刻停渲本地草稿，绝不出现两份回答", () => {

@@ -109,41 +109,43 @@ describe("DocumentPreviewDialog", () => {
     const notice = screen.getByRole("note").textContent ?? "";
     expect(notice).toContain("全文已保存");
     expect(notice).toContain("检索");
-    expect(notice).toContain("重试解析");
+    expect(notice).toContain("重新解析");
   });
 
-  it("重试解析按钮渲染在左侧原件区（preview-pane），删除资料在右侧元数据区（meta-pane）", () => {
+  it("重新解析按钮渲染在左侧原件区（preview-pane），删除资料在右侧元数据区（meta-pane）", () => {
     setDetail(detail({ parse_status: "failed", content_md: null }));
     renderDialog(summary({ parse_status: "failed" }));
 
-    const reparseBtn = screen.getByRole("button", { name: "重试解析" });
+    const reparseBtn = screen.getByRole("button", { name: "重新解析" });
     const deleteBtn = screen.getByRole("button", { name: "删除资料" });
-    // 左栏（原件预览）底部承载重试解析，右栏（元数据）底部承载删除
+    // 左栏（原件预览）底部承载重新解析，右栏（元数据）底部承载删除
     expect(screen.getByTestId("preview-pane").contains(reparseBtn)).toBe(true);
     expect(screen.getByTestId("meta-pane").contains(deleteBtn)).toBe(true);
   });
 
-  it("failed 提供重试解析按钮并调用 mutation", async () => {
+  it("failed 提供重新解析按钮并调用 mutation", async () => {
     const user = userEvent.setup();
     setDetail(detail({ parse_status: "failed", content_md: null }));
     renderDialog(summary({ parse_status: "failed" }));
 
-    await user.click(screen.getByRole("button", { name: "重试解析" }));
+    await user.click(screen.getByRole("button", { name: "重新解析" }));
 
     expect(reparseMutate).toHaveBeenCalledWith("doc-1");
   });
 
-  it("partial 也提供重试解析", () => {
+  it("partial 也提供重新解析", () => {
     setDetail(detail({ parse_status: "partial" }));
     renderDialog(summary({ parse_status: "partial" }));
 
-    expect(screen.getByRole("button", { name: "重试解析" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重新解析" })).toBeTruthy();
   });
 
-  it("done 不显示重试解析", () => {
+  it("done 也常显示重新解析按钮，可在弹窗内直接重新解析", async () => {
+    const user = userEvent.setup();
     renderDialog();
 
-    expect(screen.queryByRole("button", { name: "重试解析" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "重新解析" }));
+    expect(reparseMutate).toHaveBeenCalledWith("doc-1");
   });
 
   it("重试失败时错误提示就近显示在左栏原件区（preview-pane）", async () => {
@@ -152,7 +154,7 @@ describe("DocumentPreviewDialog", () => {
     renderDialog(summary({ parse_status: "failed" }));
     reparseMutate.mockRejectedValueOnce(new Error("LLM_HTTP_530"));
 
-    await user.click(screen.getByRole("button", { name: "重试解析" }));
+    await user.click(screen.getByRole("button", { name: "重新解析" }));
 
     const pane = screen.getByTestId("preview-pane");
     expect(pane.textContent).toContain("LLM_HTTP_530");

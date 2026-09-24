@@ -22,6 +22,7 @@ import { CollapsedMemberMenu } from "@/features/members/CollapsedMemberMenu";
 import { MemberFormDialog } from "@/features/members/MemberFormDialog";
 import { DeleteMemberDialog } from "@/features/members/DeleteMemberDialog";
 import { UploadProvider } from "@/features/documents/UploadProvider";
+import { ChatStreamProvider } from "@/features/chat/ChatStreamProvider";
 import { SearchPopover } from "@/features/search/SearchPopover";
 import { EmptyState } from "./EmptyState";
 
@@ -178,7 +179,7 @@ export function AppShell() {
                 <button
                   type="button"
                   onClick={() => setCreateOpen(true)}
-                  className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-pill bg-accent px-3 py-2 text-sm text-white transition-colors hover:bg-brand"
+                  className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-pill bg-accent px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand"
                 >
                   <Plus className="h-4 w-4" /> 新建档案
                 </button>
@@ -247,7 +248,10 @@ export function AppShell() {
           </div>
         </aside>
 
-        {/* 右栏：内容区，自己持有唯一的纵向滚动条 */}
+        {/* 右栏：内容区，自己持有唯一的纵向滚动条。ChatStreamProvider 包在这里、在 key=memberId
+            的 UploadProvider 之外：流引擎因此不随切换页面/会话/成员而卸载，会话「正在思考」时
+            切走再切回不会被打断。 */}
+        <ChatStreamProvider>
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {members.length === 0 && !isLoading ? (
             // 空态也放进滚动容器：矮视口下「创建第一个档案」按钮不能被 overflow-hidden 裁掉
@@ -266,6 +270,7 @@ export function AppShell() {
             <div className="grid h-full place-items-center text-ink-soft">加载中…</div>
           )}
         </main>
+        </ChatStreamProvider>
 
         <MemberFormDialog mode="create" open={createOpen} onOpenChange={setCreateOpen} />
         {editingMember && (

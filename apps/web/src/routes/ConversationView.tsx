@@ -64,6 +64,7 @@ export function ConversationView() {
           draft={chat.pendingTurn?.draft ?? null}
           isStreaming={chat.isStreaming}
           memberId={memberId}
+          thinkingStartedAt={chat.pendingTurn?.user.created_at ?? null}
         />
       )}
       <div className="mx-auto w-full max-w-3xl px-4 sm:px-6">

@@ -32,8 +32,26 @@ export function mergeVisibleMessages(messages: Message[], pending: PendingTurn |
  * 「正在思考」指示器：文案静止，只有末尾三个小点循环起落。静止的纯文案在模型
  * 首字延迟几秒时分不清是在等还是卡死了，所以那三个点必须一直在动。
  * 点是纯装饰（aria-hidden），可访问性信息全在「正在思考」这句文案上。
+ *
+ * startedAt（本轮提问的 created_at）存在时，末尾再追加「（Ns）」动态思考秒数，
+ * 每秒递增。秒数按 Date.now() - startedAt 实时算，因此即便切走再回来也显示真实
+ * 累计等待时长，而不是从组件重新挂载起算。秒数是 aria-hidden 装饰：无障碍名保持
+ * 「正在思考」，避免每秒一次的读屏播报。
  */
-function ThinkingDots() {
+function ThinkingDots({ startedAt }: { startedAt?: number | null }) {
+  const showSeconds = typeof startedAt === "number" && Number.isFinite(startedAt);
+  const secondsSince = () => (showSeconds ? Math.max(0, Math.floor((Date.now() - (startedAt as number)) / 1000)) : 0);
+  const [elapsed, setElapsed] = useState(secondsSince);
+
+  useEffect(() => {
+    if (!showSeconds) return;
+    setElapsed(secondsSince());
+    const timer = setInterval(() => setElapsed(secondsSince()), 1000);
+    return () => clearInterval(timer);
+    // secondsSince 是闭包读 startedAt/showSeconds，依赖这两者即可覆盖变化
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showSeconds, startedAt]);
+
   return (
     <div
       role="status"
@@ -52,6 +70,11 @@ function ThinkingDots() {
           />
         ))}
       </span>
+      {showSeconds && (
+        <span aria-hidden data-testid="thinking-seconds">
+          （{elapsed}s）
+        </span>
+      )}
     </div>
   );
 }
@@ -61,12 +84,15 @@ export function MessageList({
   draft,
   isStreaming = false,
   memberId,
+  thinkingStartedAt,
 }: {
   messages: Message[];
   draft?: string | null;
   isStreaming?: boolean;
   /** 来自 URL 的成员 id：引用抽屉的详情 query 与原件 URL 都以它为唯一来源；缺省时不挂抽屉 */
   memberId?: string;
+  /** 本轮提问的时间戳（pendingTurn.user.created_at）：驱动「正在思考」的动态秒数。 */
+  thinkingStartedAt?: number | null;
 }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const [activeCitations, setActiveCitations] = useState<Citation[] | null>(null);
@@ -104,7 +130,7 @@ export function MessageList({
             上面 messages.map 的那些是服务端定稿正文，绝不能传（末尾合法的 `<`
             会被吃掉）。 */}
         {showDraft && <MessageBubble role="assistant" content={draft as string} streaming />}
-        {showThinking && <ThinkingDots />}
+        {showThinking && <ThinkingDots startedAt={thinkingStartedAt} />}
         <div ref={bottomRef} />
       </div>
       {memberId && (

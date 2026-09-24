@@ -289,13 +289,14 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
           <div data-testid="batch-actions" className="flex items-center gap-2.5">
             <Button type="button" variant="outline" className="h-8 border-black/15 bg-card px-4 text-ink hover:border-black/25 hover:bg-card hover:text-ink" disabled={batchInFlight} onClick={handleParse}>解析</Button>
             <Button type="button" variant="outline" className="h-8 border-black/15 bg-card px-4 text-ink hover:border-black/25 hover:bg-card hover:text-ink" disabled={batchInFlight} onClick={handleDownload}>下载</Button>
-            {/* 删除与解析/下载同为白底浅灰边框，仅文字保持 danger 红。
-                hover:text-danger 必须显式覆盖 outline 变体自带的 hover:text-white，
-                否则鼠标一悬停红字就变白字。 */}
+            {/* 删除单独用红色边框（border-danger）+ 红字，与解析/下载的浅灰边框区分开，
+                让危险操作在批量工具栏里更醒目。hover:text-danger 必须显式覆盖 outline 变体
+                自带的 hover:text-white，否则鼠标一悬停红字就变白字；hover:border-danger
+                同理压住 outline 的 hover 描边色。 */}
             <Button
               type="button"
               variant="outline"
-              className="h-8 border-black/15 bg-card px-4 text-danger hover:border-black/25 hover:bg-card hover:text-danger"
+              className="h-8 border-danger bg-card px-4 text-danger hover:border-danger hover:bg-card hover:text-danger"
               disabled={batchInFlight}
               onClick={handleDeleteClick}
             >
