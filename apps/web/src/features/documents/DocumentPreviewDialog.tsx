@@ -41,10 +41,10 @@ export function DocumentPreviewDialog({
   const fileUrl = `/api/members/${memberId}/documents/${document.id}/file`;
   const isImage = document.mime_type.startsWith("image/");
   const status = detail?.parse_status ?? document.parse_status;
-  // 三种终态都允许在弹窗内重新解析（与批量入口对 done 的放宽对齐，见「解析流水线的不变式」——
-  // reparse 后端接受 failed/partial/done）；pending/processing/deleting 是进行中/过渡态，
-  // 后端会 409 REPARSE_NOT_ALLOWED，故这些状态下不展示按钮。
-  const canReparse = status === "failed" || status === "partial" || status === "done";
+  // 「重新解析」按钮**始终显示**；是否可点由 reparseAllowed 决定：三种终态（failed/partial/done）
+  // 允许（后端 reparse 接受这三态）；pending/processing/deleting 是进行中/过渡态，后端会 409，
+  // 故按钮禁用（灰显）而非隐藏——让用户看得到入口、也知道当前不能点。
+  const reparseAllowed = status === "failed" || status === "partial" || status === "done";
   const parseError = detail?.parse_error ?? document.parse_error;
 
   async function handleDelete() {
@@ -165,13 +165,16 @@ export function DocumentPreviewDialog({
                 </div>
               ) : (
                 <div className="flex items-center gap-2">
-                  {canReparse && (
-                    <Button variant="outline" onClick={handleReparse} disabled={reparse.isPending}>
-                      {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
-                      <RotateCcw aria-hidden />
-                      {reparse.isPending ? "解析中…" : "重新解析"}
-                    </Button>
-                  )}
+                  {/* 始终渲染：解析中/待解析等状态下 disabled 灰显，而不是消失 */}
+                  <Button
+                    variant="outline"
+                    onClick={handleReparse}
+                    disabled={!reparseAllowed || reparse.isPending}
+                  >
+                    {/* 不加 mr-*：Button base 已有 gap-2，叠加会变成 16px 的过宽间距 */}
+                    <RotateCcw aria-hidden />
+                    {reparse.isPending ? "解析中…" : "重新解析"}
+                  </Button>
                   <Button
                     variant="ghost"
                     className="ml-auto text-danger hover:text-danger"

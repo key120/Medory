@@ -150,6 +150,22 @@ describe("DocumentPreviewDialog", () => {
     expect(reparseMutate).toHaveBeenCalledWith("doc-1");
   });
 
+  it("解析中（processing）时重新解析按钮可见但禁用，而不是隐藏", () => {
+    setDetail(detail({ parse_status: "processing", content_md: null }));
+    renderDialog(summary({ parse_status: "processing" }));
+
+    const btn = screen.getByRole("button", { name: "重新解析" }) as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    expect(btn.disabled).toBe(true);
+  });
+
+  it("pending 时重新解析按钮同样可见但禁用", () => {
+    setDetail(detail({ parse_status: "pending", content_md: null }));
+    renderDialog(summary({ parse_status: "pending" }));
+
+    expect((screen.getByRole("button", { name: "重新解析" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("重新解析失败时错误提示就近显示在右栏元数据区（meta-pane）", async () => {
     const user = userEvent.setup();
     setDetail(detail({ parse_status: "failed", content_md: null }));
