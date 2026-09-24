@@ -70,12 +70,17 @@ EMBED_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 # AI Gateway 路由 id（embed 调用读 env.AI_GATEWAY_ID）
 AI_GATEWAY_ID = "medory"
 CHAT_MODEL = "deepseek-v4-flash-0731"
-# 2026-09-07～09-08：chat 模型连续试换中——deepseek-v4-flash（原基线，线上可用）→
+# 2026-09-07～09-24：chat 模型连续试换中——deepseek-v4-flash（原基线，线上可用）→
 # claude-haiku-4-5-20251001-thinking（线上验证可用）→ gemini-3.8-flash（已部署但未测）→
-# 现为 deepseek-v4-flash-0731（用户指定，改完做线上测试）。模型名在 uiuihao 上是否被支持
-# 一律无法本地验证（本地 .dev.vars 无可用的模型 key），只能以线上实测为准；若上游不认名会
-# 立即非 2xx（**快失败**，数秒内 —— 与 429 那族的慢失败约 60s 明确区分，见 CLAUDE.md
-# 速度判读），届时改回 deepseek-v4-flash 或 claude-haiku-4-5-20251001-thinking 即可。
+# 现为 deepseek-v4-flash-0731（线上长期可用，2026-09-21 及以前一直产出带引用的回答）。
+# 2026-09-24 试换 deepseek-v4.1-flash 失败并已回退：该名 uiuihao 认（能流式返回、不快失败），
+# 但**模型完全无视注入的 system prompt / 【资料片段】**，把有档案的成员当成「没有附件的空对话」
+# 作答（零 citations，回复「我没收到文件、请粘贴文本」）。证据：messages.model 列显示同一成员
+# （测试成员2，105 chunks / 22 份 done 文档）在 09-21 及以前用 deepseek-v4-flash-0731 全部带引用，
+# 换 v4.1-flash 后两轮全部无引用、通用助手口吻。**结论：模型名被识别 ≠ 模型可用**——除了「不认名
+# 快失败」，还有「认名但不遵从 system prompt」这类慢性失败，必须真在有档案的成员上问一句才看得出。
+# 模型名是否被 uiuihao 支持无法本地验证（本地 .dev.vars 无可用模型 key），只能线上实测。
+# 备选可用模型：claude-haiku-4-5-20251001-thinking。
 # 代码侧兼容性：chat 流式走 adapter 的 delta.content，无 content 的帧静默跳过；DeepSeek 系
 # 是纯文本模型，只能用于 CHAT_MODEL——**绝不可填给 VISION_MODEL**（见下）。
 # vision 必须是多模态模型：deepseek-v4-flash 是纯文本模型，传 image_url 时它回
