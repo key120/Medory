@@ -478,22 +478,26 @@ documents.post("/:docId/reparse", requireMemberAccess, requireDocumentAccess, as
   return c.json({ document_id: documentId, parse_status: "processing" } satisfies CompleteResponse, 202);
 });
 
-// ---- delete：先原子标记 deleting + 失效 generation，再按 claim 决定是否立即清理 ----
+// ---- delete：原子标记 deleting + 失效在途 generation，然后无条件同步清理三处存储 ----
+// 允许对已卡在 deleting 的行再次进入（幂等恢复）：CAS 不再要求 deletion_requested=0。
+// 历史 bug：被 consumer claim 的删除只标记 + 202，交给 consumer 补偿，但 consumer 见
+// deletion_requested=1 只 ack 或至多删自己写的向量、从不清 R2/D1 ⇒ 行永久卡在 deleting、
+// 用户零恢复路径。现改为无条件同步 finalizeDeletion：parse_generation+1 使任何在途 consumer 的
+// finalize CAS 必失败（不会写终态），R2/D1 由此处权威清理；finalizeDeletion 幂等 ⇒ 中途失败
+// 再点一次删除即自愈。
 documents.delete("/:docId", requireMemberAccess, requireDocumentAccess, async (c) => {
   const docId = c.get("docId");
   const memberId = c.get("memberId");
   const userId = c.get("userId");
   const marked = await c.env.DB.prepare(
     `UPDATE documents SET deletion_requested=1, parse_status='deleting', parse_generation=parse_generation+1
-     WHERE id=? AND member_id=? AND user_id=? AND deletion_requested=0
-     RETURNING r2_key, parse_generation, parse_claimed`
+     WHERE id=? AND member_id=? AND user_id=?
+     RETURNING r2_key`
   )
     .bind(docId, memberId, userId)
-    .first<{ r2_key: string; parse_generation: number; parse_claimed: number }>();
-  if (!marked) return c.json({ error: "DELETE_ALREADY_IN_PROGRESS" }, 409);
-  // 已被运行中的 consumer 占用：只标记，交由其在 finalize CAS 失败后补偿并调用
-  // finalizeDeletion（Task 9）。此处绝不与持有 claim 的 consumer 同时操作 Vectorize。
-  if (marked.parse_claimed === 1) return c.json({ ok: true, deleting: true }, 202);
+    .first<{ r2_key: string }>();
+  // 到这里守卫已确认归属；查不到只可能是与另一次删除竞态、行已消失 ⇒ 统一 404，不泄露存在性。
+  if (!marked) return c.json({ error: "NOT_FOUND" }, 404);
 
   await finalizeDeletion(c.env, { documentId: docId, memberId, userId, r2Key: marked.r2_key });
   return c.json({ ok: true }, 200);

@@ -668,10 +668,11 @@ describe("delete", () => {
     expect(await env.BUCKET.head(thumbKey)).toBeNull();
   });
 
-  it("已 claim 的删除：仅标记 deleting 并 202，外部资源不动、generation++", async () => {
+  it("已 claim 的删除也同步清理三处存储并 200（回归：不再返回 202、不再永久卡 deleting）", async () => {
     const u = await registerUser(app, env, "x2@example.com");
     const m = await createMemberFor(app, env, u.cookie, "档案");
     const doc = await seedPendingDocument(env, u.userId, m, "del-2", "x2".padEnd(64, "0"));
+    // 模拟被 consumer 占用：历史上这会让删除只标记 + 202，把清理交给从不清 R2/D1 的 consumer
     await env.DB.prepare("UPDATE documents SET parse_claimed=1, parse_status='processing' WHERE id=?")
       .bind(doc.id)
       .run();
@@ -681,37 +682,35 @@ describe("delete", () => {
       { method: "DELETE", headers: { cookie: u.cookie } },
       env
     );
-    expect(res.status).toBe(202);
-    expect(await res.json()).toEqual({ ok: true, deleting: true });
-    const row = await rowById(doc.id);
-    expect(row?.deletion_requested).toBe(1);
-    expect(row?.parse_status).toBe("deleting");
-    expect(row?.parse_generation).toBe(1);
-    // 外部资源保留，交由运行中的 consumer 补偿（Task 9）
-    expect(await env.BUCKET.head(doc.r2Key)).not.toBeNull();
+    // 即使被 claim 也同步清干净并 200；generation+1 已经把在途 consumer 的 finalize CAS 打失败
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(await rowById(doc.id)).toBeNull();
+    expect(await env.BUCKET.head(doc.r2Key)).toBeNull();
   });
 
-  it("重复删除（已在删除中）返回 409 DELETE_ALREADY_IN_PROGRESS", async () => {
+  it("卡在 deleting 的行可被再次删除彻底清理（回归：历史永久卡死、零恢复路径的 bug）", async () => {
     const u = await registerUser(app, env, "x3@example.com");
     const m = await createMemberFor(app, env, u.cookie, "档案");
     const doc = await seedPendingDocument(env, u.userId, m, "del-3", "x3".padEnd(64, "0"));
-    await env.DB.prepare("UPDATE documents SET parse_claimed=1, parse_status='processing' WHERE id=?")
+    // 直接摆成历史卡死态：deletion_requested=1 + deleting + 曾被 claim（旧代码此后 DELETE 恒 409）
+    await env.DB.prepare(
+      "UPDATE documents SET deletion_requested=1, parse_status='deleting', parse_claimed=1 WHERE id=?"
+    )
       .bind(doc.id)
       .run();
+    expect(await env.BUCKET.head(doc.r2Key)).not.toBeNull();
 
-    const first = await app.request(
+    const res = await app.request(
       `${docsBase(m)}/${doc.id}`,
       { method: "DELETE", headers: { cookie: u.cookie } },
       env
     );
-    expect(first.status).toBe(202);
-    const second = await app.request(
-      `${docsBase(m)}/${doc.id}`,
-      { method: "DELETE", headers: { cookie: u.cookie } },
-      env
-    );
-    expect(second.status).toBe(409);
-    expect(await second.json()).toEqual({ error: "DELETE_ALREADY_IN_PROGRESS" });
+    // 现在应彻底清理并 200，而不是旧的 409 DELETE_ALREADY_IN_PROGRESS
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(await rowById(doc.id)).toBeNull();
+    expect(await env.BUCKET.head(doc.r2Key)).toBeNull();
   });
 });
 
