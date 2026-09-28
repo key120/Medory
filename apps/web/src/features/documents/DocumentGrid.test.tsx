@@ -463,6 +463,37 @@ describe("DocumentGrid", () => {
     releaseReparse();
     await waitFor(() => expect(reparseBtn.disabled).toBe(false));
   });
+
+  it("下载在途时按钮内显示 loading 旋转图标，落地后图标消失、按钮恢复", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    let releaseDownload: () => void = () => {};
+    vi.spyOn(api, "postForBlob").mockImplementation(
+      () =>
+        new Promise<Blob>((resolve) => {
+          releaseDownload = () => resolve(new Blob(["zip"], { type: "application/zip" }));
+        })
+    );
+    // jsdom 不实现 URL.createObjectURL（无从 spyOn），直接赋 mock；只在本文件用、无副作用泄漏
+    URL.createObjectURL = vi.fn(() => "blob:mock") as unknown as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+    await user.click(screen.getByRole("button", { name: "下载" }));
+
+    // 图标是 aria-hidden ⇒ 可访问名仍为「下载」，查询在在途态也成立
+    const downloadBtn = screen.getByRole("button", { name: "下载" }) as HTMLButtonElement;
+    // 在途：按钮禁用且内含旋转图标
+    expect(downloadBtn.disabled).toBe(true);
+    expect(downloadBtn.querySelector(".animate-spin")).not.toBeNull();
+
+    // 落地：图标消失、按钮恢复可用（其它两个按钮不受影响不在此断言）
+    releaseDownload();
+    await waitFor(() => expect(downloadBtn.querySelector(".animate-spin")).toBeNull());
+    expect(downloadBtn.disabled).toBe(false);
+  });
 });
 
 describe("DocumentGrid 批量管理工具栏（2026-09-21 细化）", () => {

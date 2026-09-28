@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DocumentSummary } from "@medory/shared";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -288,7 +288,13 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
         {batchMode ? (
           <div data-testid="batch-actions" className="flex items-center gap-2.5">
             <Button type="button" variant="outline" className="h-8 border-black/15 bg-card px-4 text-ink hover:border-black/25 hover:bg-card hover:text-ink" disabled={batchInFlight} onClick={handleParse}>解析</Button>
-            <Button type="button" variant="outline" className="h-8 border-black/15 bg-card px-4 text-ink hover:border-black/25 hover:bg-card hover:text-ink" disabled={batchInFlight} onClick={handleDownload}>下载</Button>
+            {/* 下载在途（download.isPending）时按钮内显示旋转图标：打包 + 传输整段响应期间按钮置灰，
+                加图标让用户知道在进行中而非卡死；落地（保存触发）后 isPending 转 false，恢复常态。
+                Button base 已给 gap-2 与 [&_svg]:size-4，图标无需再设尺寸/间距；aria-hidden 保持可访问名为「下载」。 */}
+            <Button type="button" variant="outline" className="h-8 border-black/15 bg-card px-4 text-ink hover:border-black/25 hover:bg-card hover:text-ink" disabled={batchInFlight} onClick={handleDownload}>
+              {download.isPending && <Loader2 className="animate-spin" aria-hidden />}
+              下载
+            </Button>
             {/* 删除与解析/下载同为白底浅灰边框，仅文字保持 danger 红。
                 hover:text-danger 必须显式覆盖 outline 变体自带的 hover:text-white，
                 否则鼠标一悬停红字就变白字。 */}
