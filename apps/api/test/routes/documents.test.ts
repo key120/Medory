@@ -789,6 +789,38 @@ describe("batch download", () => {
     expect(files).toHaveLength(2);
   });
 
+  it("用 store（不压缩）流式打包：同名去重、内容原样，且压缩方法必须是 0 而非 DEFLATE", async () => {
+    const u = await registerUser(app, env, "z5@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    // seedPendingDocument 的 file_name 都是「报告.jpg」⇒ 触发同名去重（报告.jpg + 报告-2.jpg）
+    const a = await seedPendingDocument(env, u.userId, m, "z5-a", "z5a".padEnd(64, "0"));
+    const b = await seedPendingDocument(env, u.userId, m, "z5-b", "z5b".padEnd(64, "0"));
+    await env.BUCKET.put(a.r2Key, "AAAA");
+    await env.BUCKET.put(b.r2Key, "BBBB");
+
+    const res = await app.request(
+      `${docsBase(m)}/download`,
+      {
+        method: "POST",
+        headers: { cookie: u.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ document_ids: [a.id, b.id] }),
+      },
+      env
+    );
+    expect(res.status).toBe(200);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    // 首条 local file header：PK\x03\x04；偏移 8 的 2 字节小端 = 压缩方法。store=0，DEFLATE=8。
+    // 对已压缩图片跑 DEFLATE 只烧 CPU 曾触发 Worker exceededCpu ⇒ 这里钉死「绝不回退成 8」。
+    expect([buf[0], buf[1], buf[2], buf[3]]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    expect(buf[8] | (buf[9] << 8)).toBe(0);
+    // 内容原样可解 + 同名去重
+    const files = unzipSync(buf);
+    const dec = (name: string) => new TextDecoder().decode(files[name]);
+    expect(Object.keys(files).sort()).toEqual(["报告-2.jpg", "报告.jpg"]);
+    expect(dec("报告.jpg")).toBe("AAAA");
+    expect(dec("报告-2.jpg")).toBe("BBBB");
+  });
+
   it("skips ids belonging to other members", async () => {
     const u = await registerUser(app, env, "z2@example.com");
     const m1 = await createMemberFor(app, env, u.cookie, "甲");

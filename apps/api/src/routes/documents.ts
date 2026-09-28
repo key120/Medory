@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { zipSync } from "fflate";
+import { Zip, ZipPassThrough } from "fflate";
 import type { AppEnv, Env } from "../types";
 import type {
   CompleteResponse,
@@ -331,29 +331,68 @@ documents.post("/download", requireMemberAccess, async (c) => {
   }
   if (rows.length === 0) return c.json({ error: "NOT_FOUND" }, 404);
 
-  // zip 内文件名去重：同名追加 -2/-3…（seed 文档都叫 "报告.jpg"，两份 ⇒ 报告.jpg + 报告-2.jpg）。
+  // 流式打包 + store（level 0，不压缩）：原件多为已压缩图片，对其再跑 DEFLATE 只烧 CPU、
+  // 几乎不减小体积（曾导致 Worker exceededCpu）。逐个从 R2 取、推进 zip、把 zip 字节即时流给
+  // 客户端，一次只在内存里握一份文件（≤MAX_FILE_BYTES），不再把全部原件 + 整个 zip 同时缓冲。
   const seen = new Map<string, number>();
-  const entries: Record<string, Uint8Array> = {};
-  for (const row of rows) {
-    const object = await c.env.BUCKET.get(row.r2_key);
-    if (!object) continue; // R2 缺件（删除竞态等）：跳过，不让整批失败
-    const bytes = new Uint8Array(await object.arrayBuffer());
-    let name = row.file_name;
-    const prior = seen.get(row.file_name);
-    if (prior) {
-      const dot = row.file_name.lastIndexOf(".");
-      const stem = dot > 0 ? row.file_name.slice(0, dot) : row.file_name;
-      const ext = dot > 0 ? row.file_name.slice(dot) : "";
-      name = `${stem}-${prior + 1}${ext}`;
-      seen.set(row.file_name, prior + 1);
-    } else {
-      seen.set(row.file_name, 1);
-    }
-    entries[name] = bytes;
-  }
+  let resumePull: (() => void) | null = null;
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const zip = new Zip((err, chunk, final) => {
+        if (err) {
+          controller.error(err);
+          return;
+        }
+        if (chunk.length > 0) controller.enqueue(chunk);
+        if (final) controller.close();
+      });
+      const run = async () => {
+        for (const row of rows) {
+          if (cancelled) return; // 客户端已取消下载：别再白取 R2
+          const object = await c.env.BUCKET.get(row.r2_key);
+          if (!object) continue; // R2 缺件（删除竞态等）：跳过，不让整批失败
+          // zip 内文件名去重：同名追加 -2/-3…（两份 "报告.jpg" ⇒ 报告.jpg + 报告-2.jpg）。
+          let name = row.file_name;
+          const prior = seen.get(row.file_name);
+          if (prior) {
+            const dot = row.file_name.lastIndexOf(".");
+            const stem = dot > 0 ? row.file_name.slice(0, dot) : row.file_name;
+            const ext = dot > 0 ? row.file_name.slice(dot) : "";
+            name = `${stem}-${prior + 1}${ext}`;
+            seen.set(row.file_name, prior + 1);
+          } else {
+            seen.set(row.file_name, 1);
+          }
+          const entry = new ZipPassThrough(name);
+          zip.add(entry);
+          entry.push(new Uint8Array(await object.arrayBuffer()), true); // 整份推入并结束该条目
+          // 背压：消费者（浏览器）来不及读时暂停，避免 zip 输出块在内存里无界堆积。
+          while (!cancelled && (controller.desiredSize ?? 1) <= 0) {
+            await new Promise<void>((resolve) => {
+              resumePull = resolve;
+            });
+          }
+        }
+        if (!cancelled) zip.end(); // 触发 final 回调 → controller.close()
+      };
+      run().catch((err) => controller.error(err));
+    },
+    pull() {
+      const resume = resumePull;
+      resumePull = null;
+      resume?.();
+    },
+    cancel() {
+      // 客户端断开/取消：解除背压等待，让 run 尽快退出，别继续拉 R2。
+      cancelled = true;
+      const resume = resumePull;
+      resumePull = null;
+      resume?.();
+    },
+  });
 
-  const zipped = zipSync(entries);
-  return new Response(zipped, {
+  return new Response(stream, {
     status: 200,
     headers: {
       "content-type": "application/zip",
