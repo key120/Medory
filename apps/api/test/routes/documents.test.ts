@@ -139,13 +139,14 @@ describe("文档资源守卫与可信成员边界", () => {
 
 // ============ Step 7：路由装配 —— 未登录一律 401 ============
 describe("文档端点未登录一律 401（挂载前缀正确）", () => {
-  it("七个端点均返回 401 UNAUTHORIZED", async () => {
+  it("八个端点均返回 401 UNAUTHORIZED", async () => {
     const cases: [string, string][] = [
       ["POST", `${docsBase("m1")}/presign`],
       ["POST", `${docsBase("m1")}/d1/complete`],
       ["GET", docsBase("m1")],
       ["GET", `${docsBase("m1")}/d1`],
       ["GET", `${docsBase("m1")}/d1/file`],
+      ["GET", `${docsBase("m1")}/d1/thumb`],
       ["POST", `${docsBase("m1")}/d1/reparse`],
       ["DELETE", `${docsBase("m1")}/d1`],
     ];
@@ -184,6 +185,35 @@ describe("presign", () => {
     expect(row?.parse_status).toBe("pending");
     expect(row?.member_id).toBe(m);
     expect(await countBySha(m, "c".repeat(64))).toBe(1);
+  });
+
+  it("图片类返回 thumb_upload_url（缩略图直传 URL），PDF 则为 null", async () => {
+    const u = await registerUser(app, env, "pt@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+
+    const img = await presign(u.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: "a".repeat(64),
+    });
+    expect(img.status).toBe(201);
+    const imgBody = await img.json<{ thumb_upload_url: string | null }>();
+    // 图片：缩略图 PUT 已签发，且是指向 R2 的签名 URL
+    expect(typeof imgBody.thumb_upload_url).toBe("string");
+    expect(imgBody.thumb_upload_url).toContain("X-Amz-Signature=");
+    expect(imgBody.thumb_upload_url).toContain(`/members/${m}/`);
+
+    const pdf = await presign(u.cookie, m, {
+      file_name: "报告.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 4,
+      sha256: "b".repeat(64),
+    });
+    expect(pdf.status).toBe(201);
+    const pdfBody = await pdf.json<{ thumb_upload_url: string | null }>();
+    // 非图片：无缩略图
+    expect(pdfBody.thumb_upload_url).toBeNull();
   });
 
   it("非法 body 返回 400", async () => {
@@ -498,6 +528,46 @@ describe("列表 / 详情 / file", () => {
     expect(loc).toContain(`/members/${m}/`);
     expect(loc).toContain("X-Amz-Signature=");
   });
+
+  it("thumb 端点命中缩略图对象时流式回源，带 image/webp + private 缓存头", async () => {
+    const u = await registerUser(app, env, "th1@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "thumb-1", "th".padEnd(64, "0"));
+    // 缩略图键与服务端 buildThumbKey 一致：与原件同前缀、同 docId、后缀 .thumb.webp
+    const thumbKey = `users/${u.userId}/members/${m}/${doc.id}.thumb.webp`;
+    await env.BUCKET.put(thumbKey, "WEBP-THUMB-BYTES");
+
+    const res = await app.request(`${docsBase(m)}/${doc.id}/thumb`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/webp");
+    expect(res.headers.get("cache-control")).toBe("private, max-age=86400");
+    expect(await res.text()).toBe("WEBP-THUMB-BYTES");
+  });
+
+  it("thumb 端点未命中缩略图（老文档）回退原件 302", async () => {
+    const u = await registerUser(app, env, "th2@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "thumb-2", "t2".padEnd(64, "0"));
+
+    const res = await app.request(`${docsBase(m)}/${doc.id}/thumb`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(302);
+    const loc = res.headers.get("location") ?? "";
+    expect(loc).toContain(`/members/${m}/`);
+    expect(loc).toContain("X-Amz-Signature=");
+  });
+
+  it("跨成员取缩略图返回 404（守卫在位，且不因缓存头泄露存在性）", async () => {
+    const u = await registerUser(app, env, "th3@example.com");
+    const a = await createMemberFor(app, env, u.cookie, "甲");
+    const b = await createMemberFor(app, env, u.cookie, "乙");
+    // 文档属于成员 a，且真的写了缩略图对象；用成员 b 的路径去取必须 404，绝不回源他人缩略图
+    const doc = await seedPendingDocument(env, u.userId, a, "thumb-3", "t3".padEnd(64, "0"));
+    await env.BUCKET.put(`users/${u.userId}/members/${a}/${doc.id}.thumb.webp`, "A-THUMB");
+
+    const res = await app.request(`${docsBase(b)}/${doc.id}/thumb`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+  });
 });
 
 // ============ Step 5：reparse ============
@@ -580,7 +650,11 @@ describe("delete", () => {
     const u = await registerUser(app, env, "x1@example.com");
     const m = await createMemberFor(app, env, u.cookie, "档案");
     const doc = await seedPendingDocument(env, u.userId, m, "del-1", "x1".padEnd(64, "0"));
+    // 同时落一个缩略图对象，验证删除会连它一起清（否则遗留孤儿缩略图）
+    const thumbKey = `users/${u.userId}/members/${m}/${doc.id}.thumb.webp`;
+    await env.BUCKET.put(thumbKey, "THUMB");
     expect(await env.BUCKET.head(doc.r2Key)).not.toBeNull();
+    expect(await env.BUCKET.head(thumbKey)).not.toBeNull();
 
     const res = await app.request(
       `${docsBase(m)}/${doc.id}`,
@@ -591,6 +665,7 @@ describe("delete", () => {
     expect(await res.json()).toEqual({ ok: true });
     expect(await rowById(doc.id)).toBeNull();
     expect(await env.BUCKET.head(doc.r2Key)).toBeNull();
+    expect(await env.BUCKET.head(thumbKey)).toBeNull();
   });
 
   it("已 claim 的删除：仅标记 deleting 并 202，外部资源不动、generation++", async () => {

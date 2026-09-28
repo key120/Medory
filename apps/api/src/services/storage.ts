@@ -34,6 +34,18 @@ export function buildR2Key(
   return `users/${userId}/members/${memberId}/${documentId}.${extensionForMime(mimeType)}`;
 }
 
+/** 缩略图对象的 MIME（客户端 canvas 编码、presigned PUT 签名、取图端点回源三处必须一致）。 */
+export const THUMBNAIL_MIME = "image/webp";
+
+/**
+ * 缩略图对象键：与原件同前缀、同 documentId，仅后缀不同（`.thumb.webp`）。
+ * 只有图片类文档才有缩略图。同样把成员边界烧进存储路径，key 只能来自服务端可信上下文，
+ * 绝不接受客户端传入。落在成员前缀下 ⇒ 删成员的 deleteByPrefix 天然连它一起清。
+ */
+export function buildThumbKey(userId: string, memberId: string, documentId: string): string {
+  return `users/${userId}/members/${memberId}/${documentId}.thumb.webp`;
+}
+
 function r2Client(env: Env): AwsClient {
   return new AwsClient({
     accessKeyId: env.R2_ACCESS_KEY_ID,

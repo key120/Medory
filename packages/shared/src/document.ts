@@ -87,6 +87,11 @@ export interface PresignResponse {
   document_id: string;
   /** R2 presigned PUT URL，短时有效；duplicate 为 true 时为 null（无需再传） */
   upload_url: string | null;
+  /**
+   * 图片类文档的缩略图 presigned PUT URL（image/webp）；非图片或 duplicate 时为 null。
+   * 缩略图是尽力而为的派生对象：前端生成失败或不上传都不影响正文，取图端点会回退原件。
+   */
+  thumb_upload_url: string | null;
   /** 同成员内已存在相同 sha256：不重复入库，document_id 即既有文档 */
   duplicate: boolean;
   /** 既有文档的解析状态，前端据此决定「查看」还是「重试解析」；非重复时为 null */

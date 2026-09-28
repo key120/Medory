@@ -8,6 +8,7 @@ import {
 } from "@medory/shared";
 import { api } from "@/lib/api";
 import { sha256Hex } from "@/lib/sha256";
+import { makeThumbnail } from "./makeThumbnail";
 
 export type UploadPhase = "preparing" | "uploading" | "completing" | "queued" | "duplicate";
 
@@ -53,6 +54,22 @@ function putWithProgress(url: string, file: File, onProgress: (percent: number) 
 }
 
 /**
+ * 缩略图直传 R2。与原件同理走 presigned PUT，Content-Type 必须恰好是签名覆盖的那一个（image/webp），
+ * 多设头会破坏签名。无进度回调（缩略图很小）。调用方对其失败一律吞掉——尽力而为。
+ */
+function putThumbnail(url: string, blob: Blob): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.setRequestHeader("Content-Type", "image/webp");
+    xhr.onload = () =>
+      xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`R2_THUMB_${xhr.status}`));
+    xhr.onerror = () => reject(new Error("R2_THUMB_NETWORK"));
+    xhr.send(blob);
+  });
+}
+
+/**
  * 单文件上传全流程：转码 → 本地校验 → presign → 直传 → complete。
  * 失败后**不自动重试** presigned PUT（签名可能已过期，且 D1 已有 pending 行）；
  * UI 侧「重试上传」重新走 presign，同 hash 会命中既有 pending 行并重新签名。
@@ -89,7 +106,26 @@ export async function uploadFile(
   }
 
   onProgress("uploading", 0);
+  // Task 4「并行生成 + 热连接补传 + 失败降级」：缩略图生成是主线程 CPU、原件上传是后台 I/O，
+  // 二者重叠 ⇒ 生成时长被上传掩盖，对总上传时长近乎无感。makeThumbnail 已内建全失败降级，
+  // 这里再包一层 .catch 确保它**绝不 reject**、绝不影响原件上传成功。非图片时 thumb_upload_url 为 null，
+  // 连生成都不触发。
+  const thumbPromise: Promise<Blob | null> = presign.thumb_upload_url
+    ? makeThumbnail(file).catch(() => null)
+    : Promise.resolve(null);
+
   await putWithProgress(presign.upload_url, file, (percent) => onProgress("uploading", percent));
+
+  // 原件已传完、到 R2 的连接已热：此时缩略图通常早已生成好，await 立即返回。补发它的 PUT，
+  // 失败静默——卡片取图端点会回退原件，用户无感。缩略图绝不参与 sha 校验、不改原件字节。
+  if (presign.thumb_upload_url) {
+    const thumb = await thumbPromise;
+    if (thumb) {
+      await putThumbnail(presign.thumb_upload_url, thumb).catch(() => {
+        /* 缩略图上传失败：降级为「无缩略图」，不阻断本次上传 */
+      });
+    }
+  }
 
   onProgress("completing", 100);
   await api.post<CompleteResponse>(`/api/members/${memberId}/documents/${presign.document_id}/complete`);

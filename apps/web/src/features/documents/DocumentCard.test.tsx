@@ -26,12 +26,12 @@ function doc(overrides: Partial<DocumentSummary> = {}): DocumentSummary {
 }
 
 describe("DocumentCard", () => {
-  it("图片缩略图使用带 memberId/docId 的同源 API URL", () => {
+  it("图片缩略图使用带 memberId/docId 的同源缩略图 API URL", () => {
     render(<DocumentCard document={doc()} memberId="member-1" onOpen={vi.fn()} />);
 
     const img = screen.getByRole("img", { name: "化验单.jpg 缩略图" }) as HTMLImageElement;
-    // 必须是相对同源路径，绝不接受外部 URL
-    expect(img.getAttribute("src")).toBe("/api/members/member-1/documents/doc-1/file");
+    // 必须是相对同源的缩略图端点，绝不接受外部 URL；服务端命中缩略图则回小图、否则回退原件。
+    expect(img.getAttribute("src")).toBe("/api/members/member-1/documents/doc-1/thumb");
   });
 
   it("PDF 不渲染 img，用文档图标占位", () => {

@@ -13,9 +13,11 @@ import type {
 import { batchDownloadRequestSchema, normalizeDocType, presignRequestSchema } from "@medory/shared";
 import {
   buildR2Key,
+  buildThumbKey,
   computeSha256Hex,
   presignGet,
   presignPut,
+  THUMBNAIL_MIME,
 } from "../services/storage";
 import { requireMemberAccess } from "../middleware/require-member-access";
 import { requireDocumentAccess } from "../middleware/require-document-access";
@@ -81,6 +83,19 @@ function isUniqueConstraintError(error: unknown): boolean {
   return parts.some((p) => /unique constraint failed/i.test(p));
 }
 
+// 图片类文档才签缩略图 PUT（image/webp）；非图片返回 null。
+// 缩略图键由服务端可信上下文派生（buildThumbKey），绝不接受客户端传键。
+async function thumbUploadUrlFor(
+  c: Context<AppEnv>,
+  userId: string,
+  memberId: string,
+  documentId: string,
+  mimeType: string
+): Promise<string | null> {
+  if (!mimeType.startsWith("image/")) return null;
+  return presignPut(c.env, buildThumbKey(userId, memberId, documentId), THUMBNAIL_MIME);
+}
+
 // 既有同 sha 文档的响应：pending 或 UPLOAD_ 失败可恢复（复用同一 id + r2_key 重新签名），
 // 其余状态视为真正重复，不再签名。
 async function respondForDuplicate(
@@ -99,10 +114,12 @@ async function respondForDuplicate(
       .bind(duplicate.id, memberId, userId)
       .run();
     const retryUrl = await presignPut(c.env, duplicate.r2_key, duplicate.mime_type);
+    const thumbUrl = await thumbUploadUrlFor(c, userId, memberId, duplicate.id, duplicate.mime_type);
     return c.json(
       {
         document_id: duplicate.id,
         upload_url: retryUrl,
+        thumb_upload_url: thumbUrl,
         duplicate: false,
         duplicate_parse_status: null,
       } satisfies PresignResponse,
@@ -114,6 +131,7 @@ async function respondForDuplicate(
     {
       document_id: duplicate.id,
       upload_url: null,
+      thumb_upload_url: null,
       duplicate: true,
       duplicate_parse_status: duplicate.parse_status,
     } satisfies PresignResponse,
@@ -136,6 +154,7 @@ documents.post("/presign", requireMemberAccess, async (c) => {
   const documentId = crypto.randomUUID();
   const key = buildR2Key(userId, memberId, documentId, input.mime_type);
   const uploadUrl = await presignPut(c.env, key, input.mime_type);
+  const thumbUrl = await thumbUploadUrlFor(c, userId, memberId, documentId, input.mime_type);
   try {
     await c.env.DB.prepare(
       `INSERT INTO documents
@@ -170,6 +189,7 @@ documents.post("/presign", requireMemberAccess, async (c) => {
     {
       document_id: documentId,
       upload_url: uploadUrl,
+      thumb_upload_url: thumbUrl,
       duplicate: false,
       duplicate_parse_status: null,
     } satisfies PresignResponse,
@@ -387,6 +407,35 @@ documents.get("/:docId/file", requireMemberAccess, requireDocumentAccess, async 
   return c.redirect(await presignGet(c.env, row.r2_key), 302);
 });
 
+// ---- 缩略图：卡片专用。命中则经 Worker 流式回源并给可缓存头；未命中回退原件 302。----
+// 与 /file 一样过双守卫；键由可信上下文派生。老文档/生成失败没有缩略图对象 ⇒ 回退原件，行为等同旧 /file，不回归。
+documents.get("/:docId/thumb", requireMemberAccess, requireDocumentAccess, async (c) => {
+  const userId = c.get("userId");
+  const memberId = c.get("memberId");
+  const docId = c.get("docId");
+  // 三重作用域查一次：既确认行存在，又拿到原件键用于回退（越界/不存在 → 404，不泄露）。
+  const row = await c.env.DB.prepare(
+    "SELECT r2_key FROM documents WHERE id = ? AND member_id = ? AND user_id = ?"
+  )
+    .bind(docId, memberId, userId)
+    .first<{ r2_key: string }>();
+  if (!row) return c.json({ error: "NOT_FOUND" }, 404);
+
+  const thumb = await c.env.BUCKET.get(buildThumbKey(userId, memberId, docId));
+  if (thumb) {
+    // 直接把 R2 body 流式转发，绝不 arrayBuffer() 整段缓冲（内存红线）。
+    // private：仅浏览器缓存、不进 Cloudflare 边缘共享缓存 ⇒ 无跨用户边缘泄漏；URL 稳定 ⇒ 重复打开命中缓存瞬显。
+    return new Response(thumb.body, {
+      status: 200,
+      headers: {
+        "content-type": THUMBNAIL_MIME,
+        "cache-control": "private, max-age=86400",
+      },
+    });
+  }
+  return c.redirect(await presignGet(c.env, row.r2_key), 302);
+});
+
 // ---- reparse：failed/partial/done 均可重解析（done 用于批量重解析），原子占用后入队 ----
 documents.post("/:docId/reparse", requireMemberAccess, requireDocumentAccess, async (c) => {
   const documentId = c.get("docId");
@@ -477,8 +526,10 @@ export async function finalizeDeletion(
     await env.VECTORIZE.deleteByIds(ids.slice(i, i + VECTORIZE_DELETE_BATCH));
   }
 
-  // 2) 再删 R2 原件（单文档：删精确 key）。
+  // 2) 再删 R2 原件与缩略图（单文档：删精确 key）。缩略图可能不存在（非图片/老文档），
+  //    R2 delete 对不存在的键是幂等 no-op，无需先探测。
   await env.BUCKET.delete(r2Key);
+  await env.BUCKET.delete(buildThumbKey(userId, memberId, documentId));
 
   // 3) 最后删 D1 行（仅当仍处于 deletion_requested=1）；级联清除 chunks / facts。
   await env.DB.prepare(

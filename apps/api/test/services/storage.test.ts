@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   PRESIGN_EXPIRES_SECONDS,
   buildR2Key,
+  buildThumbKey,
   computeSha256Hex,
   deleteByPrefix,
   extensionForMime,
@@ -37,6 +38,26 @@ describe("buildR2Key", () => {
     expect(a).not.toBe(b);
     expect(a).toContain("/members/mA/");
     expect(b).toContain("/members/mB/");
+  });
+});
+
+describe("buildThumbKey", () => {
+  it("与原件同前缀、同 docId，后缀 .thumb.webp（落在成员前缀下）", () => {
+    expect(buildThumbKey("u1", "m1", "d1")).toBe("users/u1/members/m1/d1.thumb.webp");
+  });
+
+  it("与原件键同前缀 ⇒ 删成员的前缀清扫天然连它一起清", () => {
+    const original = buildR2Key("u1", "m1", "d1", "image/jpeg");
+    const thumb = buildThumbKey("u1", "m1", "d1");
+    const memberPrefix = "users/u1/members/m1/";
+    expect(original.startsWith(memberPrefix)).toBe(true);
+    expect(thumb.startsWith(memberPrefix)).toBe(true);
+    // 且缩略图键与原件键不同（是独立对象，不会覆盖原件）
+    expect(thumb).not.toBe(original);
+  });
+
+  it("成员不同则键不同（隔离的存储层体现）", () => {
+    expect(buildThumbKey("u1", "mA", "d1")).not.toBe(buildThumbKey("u1", "mB", "d1"));
   });
 });
 

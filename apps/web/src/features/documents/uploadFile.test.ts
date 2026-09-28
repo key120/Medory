@@ -5,6 +5,11 @@ import { MAX_FILE_BYTES } from "@medory/shared";
 const heic2anyMock = vi.hoisted(() => vi.fn());
 vi.mock("heic2any", () => ({ default: heic2anyMock }));
 
+// 缩略图生成本身在 makeThumbnail.test.ts 单独覆盖；这里 mock 掉，只验证 uploadFile 的编排
+// （并行生成 → 原件 PUT → 补发缩略图 PUT → complete；各类失败降级）。
+const makeThumbnailMock = vi.hoisted(() => vi.fn());
+vi.mock("./makeThumbnail", () => ({ makeThumbnail: makeThumbnailMock }));
+
 import { uploadFile, type UploadPhase } from "./uploadFile";
 
 // ---- XMLHttpRequest 假实现：记录 open/header/send，可控成功或失败 ----
@@ -18,6 +23,8 @@ interface XhrRecord {
 const xhrCalls: XhrRecord[] = [];
 let xhrStatus = 200;
 let xhrShouldError = false;
+// 让「URL 含此子串」的那次 XHR 触发网络错误——用于只让缩略图 PUT 失败、原件 PUT 成功。
+let xhrFailUrlSubstring: string | null = null;
 
 class FakeXhr {
   upload = { onprogress: null as ((event: ProgressEvent) => void) | null };
@@ -39,7 +46,7 @@ class FakeXhr {
     // 同步派发进度再结束，模拟浏览器行为
     this.upload.onprogress?.({ lengthComputable: true, loaded: 50, total: 100 } as ProgressEvent);
     this.upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 100 } as ProgressEvent);
-    if (xhrShouldError) {
+    if (xhrShouldError || (xhrFailUrlSubstring !== null && this.record.url.includes(xhrFailUrlSubstring))) {
       this.onerror?.();
       return;
     }
@@ -64,7 +71,9 @@ beforeEach(() => {
   xhrCalls.length = 0;
   xhrStatus = 200;
   xhrShouldError = false;
+  xhrFailUrlSubstring = null;
   heic2anyMock.mockReset();
+  makeThumbnailMock.mockReset();
   vi.stubGlobal("XMLHttpRequest", FakeXhr);
 });
 
@@ -227,5 +236,89 @@ describe("uploadFile", () => {
     await uploadFile("member-1", fileOf("多帧.heic", "image/heic"), onProgress);
 
     expect((calls[0].body as { size_bytes: number }).size_bytes).toBe(5);
+  });
+});
+
+describe("uploadFile 缩略图（Task 4：并行生成 + 热连接补传 + 失败降级）", () => {
+  const thumbPresign = {
+    status: 201,
+    body: {
+      document_id: "doc-t",
+      upload_url: "https://r2.example/put?sig=1",
+      thumb_upload_url: "https://r2.example/put-thumb?sig=2",
+      duplicate: false,
+      duplicate_parse_status: null,
+    },
+  };
+  const thumbComplete = { status: 202, body: { document_id: "doc-t", parse_status: "processing" } };
+
+  it("thumb_upload_url 非空时生成缩略图并补发 image/webp 的 PUT，complete 照常", async () => {
+    makeThumbnailMock.mockResolvedValue(new Blob(["webp"], { type: "image/webp" }));
+    const calls = stubFetch([thumbPresign, thumbComplete]);
+    const { onProgress } = collectPhases();
+
+    const result = await uploadFile("member-1", fileOf("报告.jpg", "image/jpeg"), onProgress);
+
+    expect(makeThumbnailMock).toHaveBeenCalledTimes(1);
+    // 原件 PUT + 缩略图 PUT 各一次
+    expect(xhrCalls).toHaveLength(2);
+    const thumbPut = xhrCalls.find((x) => x.url.includes("put-thumb"));
+    expect(thumbPut?.method).toBe("PUT");
+    // 缩略图 PUT 的 Content-Type 必须恰是签名覆盖的 image/webp
+    expect(thumbPut?.headers["Content-Type"]).toBe("image/webp");
+    // complete 仍照常发出
+    expect(calls[1].url).toBe("/api/members/member-1/documents/doc-t/complete");
+    expect(result.documentId).toBe("doc-t");
+  });
+
+  it("缩略图生成失败（返回 null）：不发缩略图 PUT，原件与 complete 不受影响", async () => {
+    makeThumbnailMock.mockResolvedValue(null);
+    const calls = stubFetch([thumbPresign, thumbComplete]);
+    const { onProgress } = collectPhases();
+
+    const result = await uploadFile("member-1", fileOf("报告.jpg", "image/jpeg"), onProgress);
+
+    expect(makeThumbnailMock).toHaveBeenCalledTimes(1);
+    expect(xhrCalls).toHaveLength(1); // 只有原件 PUT
+    expect(calls[1].url).toBe("/api/members/member-1/documents/doc-t/complete");
+    expect(result.documentId).toBe("doc-t");
+  });
+
+  it("缩略图 PUT 失败被吞掉，绝不阻断上传成功", async () => {
+    makeThumbnailMock.mockResolvedValue(new Blob(["webp"], { type: "image/webp" }));
+    xhrFailUrlSubstring = "put-thumb"; // 只让缩略图 PUT 失败，原件 PUT 成功
+    const calls = stubFetch([thumbPresign, thumbComplete]);
+    const { onProgress } = collectPhases();
+
+    const result = await uploadFile("member-1", fileOf("报告.jpg", "image/jpeg"), onProgress);
+
+    // 原件 PUT + 失败的缩略图 PUT 各记录一次
+    expect(xhrCalls).toHaveLength(2);
+    // complete 仍照常发出，上传视为成功
+    expect(calls[1].url).toBe("/api/members/member-1/documents/doc-t/complete");
+    expect(result.documentId).toBe("doc-t");
+  });
+
+  it("thumb_upload_url 为 null（非图片）时完全不触发生成", async () => {
+    const calls = stubFetch([
+      {
+        status: 201,
+        body: {
+          document_id: "doc-pdf",
+          upload_url: "https://r2.example/put",
+          thumb_upload_url: null,
+          duplicate: false,
+          duplicate_parse_status: null,
+        },
+      },
+      { status: 202, body: { document_id: "doc-pdf", parse_status: "processing" } },
+    ]);
+    const { onProgress } = collectPhases();
+
+    await uploadFile("member-1", fileOf("报告.pdf", "application/pdf"), onProgress);
+
+    expect(makeThumbnailMock).not.toHaveBeenCalled();
+    expect(xhrCalls).toHaveLength(1);
+    expect(calls[1].url).toBe("/api/members/member-1/documents/doc-pdf/complete");
   });
 });

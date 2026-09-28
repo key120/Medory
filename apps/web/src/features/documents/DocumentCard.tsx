@@ -29,8 +29,9 @@ export function StatusBadge({ status }: { status: ParseStatus }) {
 
 export function DocumentCard({ document, memberId, onOpen, selectable, selected, onToggleSelect }: DocumentCardProps) {
   const [loaded, setLoaded] = useState(false);
-  // 同源成员嵌套路由，浏览器自动跟随 302 到短时签名 URL；绝不接受外部 URL
-  const fileUrl = `/api/members/${memberId}/documents/${document.id}/file`;
+  // 卡片用缩略图端点：命中缩略图则小而可缓存（重复打开瞬显），老文档/无缩略图时服务端回退原件 302。
+  // 同源成员嵌套路由，浏览器自动跟随 302；绝不接受外部 URL。
+  const thumbUrl = `/api/members/${memberId}/documents/${document.id}/thumb`;
   const isImage = document.mime_type.startsWith("image/");
 
   return (
@@ -55,9 +56,10 @@ export function DocumentCard({ document, memberId, onOpen, selectable, selected,
                 "h-full w-full object-cover transition-opacity duration-300",
                 loaded ? "opacity-100" : "opacity-0"
               )}
-              src={fileUrl}
+              src={thumbUrl}
               alt={`${document.file_name} 缩略图`}
               loading="lazy"
+              decoding="async"
               onLoad={() => setLoaded(true)}
             />
           ) : (
