@@ -17,7 +17,7 @@ export function TrendsMock() {
       </svg>
       <div className="mt-1 flex gap-4 text-xs text-ink-soft">
         <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: "#00754A" }} /> 血糖</span>
-        <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-ink-soft/40" /> 尿酸</span>
+        <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: "rgba(0,0,0,0.15)" }} /> 尿酸</span>
       </div>
       <div className="mt-3 flex items-center gap-2 rounded-lg bg-black/5 px-3 py-2 text-sm text-ink">
         <TrendingUp className="h-4 w-4 text-accent" />

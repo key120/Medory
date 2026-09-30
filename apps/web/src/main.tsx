@@ -10,12 +10,13 @@ import { MemberDocumentsView } from "./routes/MemberDocumentsView";
 import { ConversationView } from "./routes/ConversationView";
 import { LoginPage } from "./features/auth/LoginPage";
 import { RegisterPage } from "./features/auth/RegisterPage";
+import { LandingPage } from "@/features/landing/LandingPage";
 
 const queryClient = new QueryClient();
 
 const router = createBrowserRouter([
-  // Task 3 把占位换成落地页（LandingPage）
-  { path: "/", element: <Navigate to="/app" replace /> },
+  // 落地页占 /；/app 为产品外壳
+  { path: "/", element: <LandingPage /> },
   { path: "/login", element: <LoginPage /> },
   { path: "/register", element: <RegisterPage /> },
   {
