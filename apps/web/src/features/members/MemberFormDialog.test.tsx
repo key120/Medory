@@ -63,7 +63,7 @@ function renderDialog(props: ComponentProps<typeof MemberFormDialog>) {
     client,
     ...render(
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={["/members/member-a"]}>
+        <MemoryRouter initialEntries={["/app/members/member-a"]}>
           <MemberFormDialog {...props} />
           <LocationProbe />
         </MemoryRouter>
@@ -120,7 +120,7 @@ describe("MemberFormDialog", () => {
 
     rerender(
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={["/members/member-a"]}>
+        <MemoryRouter initialEntries={["/app/members/member-a"]}>
           <MemberFormDialog mode="edit" open onOpenChange={vi.fn()} member={memberB} />
           <LocationProbe />
         </MemoryRouter>
@@ -198,7 +198,7 @@ describe("MemberFormDialog", () => {
       }),
     );
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-a");
+    expect(screen.getByLabelText("当前路由").textContent).toBe("/app/members/member-a");
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["members"] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["member", "member-a"] });
   });

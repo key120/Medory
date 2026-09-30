@@ -14,21 +14,20 @@ import { RegisterPage } from "./features/auth/RegisterPage";
 const queryClient = new QueryClient();
 
 const router = createBrowserRouter([
+  // Task 3 把占位换成落地页（LandingPage）
+  { path: "/", element: <Navigate to="/app" replace /> },
   { path: "/login", element: <LoginPage /> },
   { path: "/register", element: <RegisterPage /> },
   {
+    path: "/app",
     element: <RequireAuthRoute />,
     children: [
-      {
-        path: "/",
-        element: <AppShell />,
-        children: [
-          { path: "members/:memberId", element: <MemberView /> },
-          // 文档详情不设独立页面：点卡片开 DocumentPreviewDialog
-          { path: "members/:memberId/documents", element: <MemberDocumentsView /> },
-          { path: "members/:memberId/conversations/:conversationId", element: <ConversationView /> },
-        ],
-      },
+      // index 路由让 /app 本身命中外壳（layout + index 合一，子路由 URL 前缀由 /app 提供）
+      { element: <AppShell />, index: true },
+      { path: "members/:memberId", element: <MemberView /> },
+      // 文档详情不设独立页面：点卡片开 DocumentPreviewDialog
+      { path: "members/:memberId/documents", element: <MemberDocumentsView /> },
+      { path: "members/:memberId/conversations/:conversationId", element: <ConversationView /> },
     ],
   },
   { path: "*", element: <Navigate to="/" replace /> },

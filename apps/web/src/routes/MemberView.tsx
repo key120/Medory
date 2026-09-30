@@ -86,7 +86,7 @@ export function MemberView() {
               </h2>
               <div className="flex items-center gap-3">
                 <Link
-                  to={`/members/${member.id}/documents`}
+                  to={`/app/members/${member.id}/documents`}
                   className="text-sm font-semibold text-accent hover:underline"
                 >
                   查看全部（{documents.length}）

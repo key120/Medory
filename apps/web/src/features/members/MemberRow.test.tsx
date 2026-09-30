@@ -69,7 +69,7 @@ function withQueryClient(ui: ReactElement) {
 function renderRows(onEdit = vi.fn(), onDelete = vi.fn()) {
   render(
     withQueryClient(
-      <MemoryRouter initialEntries={["/members/member-a"]}>
+      <MemoryRouter initialEntries={["/app/members/member-a"]}>
         <MemberRow member={members[0]} active onEdit={onEdit} onDelete={onDelete} />
         <MemberRow member={members[1]} active={false} onEdit={onEdit} onDelete={onDelete} />
         <LocationProbe />
@@ -106,7 +106,7 @@ describe("MemberRow", () => {
     await user.click(screen.getByRole("menuitem", { name: "编辑" }));
 
     expect(onEdit).toHaveBeenCalledWith(members[0]);
-    expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-a");
+    expect(screen.getByLabelText("当前路由").textContent).toBe("/app/members/member-a");
   });
 
   it("deletes the selected inactive member without navigating to it", async () => {
@@ -114,16 +114,16 @@ describe("MemberRow", () => {
     const { onDelete } = renderRows();
 
     await user.click(screen.getByRole("button", { name: "管理 爸爸" }));
-    expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-a");
+    expect(screen.getByLabelText("当前路由").textContent).toBe("/app/members/member-a");
     await user.click(screen.getByRole("menuitem", { name: "删除" }));
 
     expect(onDelete).toHaveBeenCalledWith(members[1]);
-    expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-a");
+    expect(screen.getByLabelText("当前路由").textContent).toBe("/app/members/member-a");
   });
 });
 
 describe("MemberRow 健康资料二级目录", () => {
-  function renderOne(member: MemberSummary, path = "/members/member-a") {
+  function renderOne(member: MemberSummary, path = "/app/members/member-a") {
     render(
       withQueryClient(
         <MemoryRouter initialEntries={[path]}>
@@ -150,21 +150,21 @@ describe("MemberRow 健康资料二级目录", () => {
     await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
 
     const link = screen.getByRole("link", { name: /健康资料/ });
-    expect(link.getAttribute("href")).toBe("/members/member-a/documents");
+    expect(link.getAttribute("href")).toBe("/app/members/member-a/documents");
     expect(link.textContent).toContain("3");
   });
 
   it("点击展开箭头不导航", async () => {
     const user = userEvent.setup();
-    renderOne(withDocs, "/members/member-b");
+    renderOne(withDocs, "/app/members/member-b");
 
     await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
 
-    expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-b");
+    expect(screen.getByLabelText("当前路由").textContent).toBe("/app/members/member-b");
   });
 
   it("在资料深路由上默认展开，便于看清当前位置", () => {
-    renderOne(withDocs, "/members/member-a/documents");
+    renderOne(withDocs, "/app/members/member-a/documents");
 
     expect(screen.getByRole("link", { name: /健康资料/ })).toBeTruthy();
   });
@@ -172,7 +172,7 @@ describe("MemberRow 健康资料二级目录", () => {
   it("成员名仍链接到成员主页而不是资料页", () => {
     renderOne(withDocs);
 
-    expect(screen.getByRole("link", { name: /妈妈/ }).getAttribute("href")).toBe("/members/member-a");
+    expect(screen.getByRole("link", { name: /妈妈/ }).getAttribute("href")).toBe("/app/members/member-a");
   });
 });
 
@@ -210,7 +210,7 @@ describe("MemberRow 会话二级项", () => {
     vi.unstubAllGlobals();
   });
 
-  function renderOne(member: MemberSummary, path = "/members/member-a") {
+  function renderOne(member: MemberSummary, path = "/app/members/member-a") {
     render(
       withQueryClient(
         <MemoryRouter initialEntries={[path]}>
@@ -223,7 +223,7 @@ describe("MemberRow 会话二级项", () => {
 
   it("二级目录用 grid 行高过渡：折叠后仍在 DOM（过渡需要内容），但从可访问性树摘除", async () => {
     const user = userEvent.setup();
-    renderOne(withBoth, "/members/member-a/conversations/conv-a");
+    renderOne(withBoth, "/app/members/member-a/conversations/conv-a");
 
     const docs = await screen.findByRole("link", { name: /健康资料/ });
     const wrapper = docs.closest("div[class*='grid-rows-']");
@@ -267,7 +267,7 @@ describe("MemberRow 会话二级项", () => {
   it("站在会话深路由上时箭头仍能真正折叠（回归：曾经点了没反应）", async () => {
     const user = userEvent.setup();
     // 深路由 ⇒ 默认展开
-    renderOne(withConv, "/members/member-a/conversations/conv-a");
+    renderOne(withConv, "/app/members/member-a/conversations/conv-a");
     expect(await screen.findByRole("link", { name: "血糖咨询" })).toBeTruthy();
 
     const toggle = screen.getByRole("button", { name: "收起 妈妈 的二级目录" });
@@ -283,7 +283,7 @@ describe("MemberRow 会话二级项", () => {
   });
 
   it("选中会话时父成员行不常显「…」按钮（hover 才出现）", () => {
-    renderOne(withConv, "/members/member-a/conversations/conv-a");
+    renderOne(withConv, "/app/members/member-a/conversations/conv-a");
 
     const manage = screen.getByRole("button", { name: "管理 妈妈" });
     const classes = manage.className.split(" ");
@@ -294,7 +294,7 @@ describe("MemberRow 会话二级项", () => {
   });
 
   it("站在成员详情页时「…」按钮常显", () => {
-    renderOne(withConv, "/members/member-a");
+    renderOne(withConv, "/app/members/member-a");
 
     const classes = screen.getByRole("button", { name: "管理 妈妈" }).className.split(" ");
     expect(classes).toContain("opacity-100");
@@ -320,8 +320,8 @@ describe("MemberRow 会话二级项", () => {
       screen.getByRole("link", { name: "血糖咨询" }),
       screen.getByRole("link", { name: "血压随访" }),
     ]);
-    expect(links[0].getAttribute("href")).toBe("/members/member-a/conversations/conv-a");
-    expect(links[1].getAttribute("href")).toBe("/members/member-a/conversations/conv-b");
+    expect(links[0].getAttribute("href")).toBe("/app/members/member-a/conversations/conv-a");
+    expect(links[1].getAttribute("href")).toBe("/app/members/member-a/conversations/conv-b");
     expect(vi.mocked(fetch)).toHaveBeenCalledWith(
       "/api/members/member-a/conversations",
       expect.objectContaining({ credentials: "include" })
@@ -329,11 +329,11 @@ describe("MemberRow 会话二级项", () => {
   });
 
   it("在会话深路由上默认展开并发出会话列表请求", async () => {
-    renderOne(withConv, "/members/member-a/conversations/conv-a");
+    renderOne(withConv, "/app/members/member-a/conversations/conv-a");
 
     await waitFor(() =>
       expect(screen.getByRole("link", { name: "血糖咨询" }).getAttribute("href")).toBe(
-        "/members/member-a/conversations/conv-a"
+        "/app/members/member-a/conversations/conv-a"
       )
     );
     expect(vi.mocked(fetch)).toHaveBeenCalledWith(
@@ -350,7 +350,7 @@ describe("MemberRow 会话二级项", () => {
     await user.click(await screen.findByRole("link", { name: "血糖咨询" }));
 
     expect(screen.getByLabelText("当前路由").textContent).toBe(
-      "/members/member-a/conversations/conv-a"
+      "/app/members/member-a/conversations/conv-a"
     );
   });
 

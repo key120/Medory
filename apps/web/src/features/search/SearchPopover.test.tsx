@@ -141,7 +141,7 @@ describe("SearchPopover", () => {
 
     await user.click(screen.getByRole("button", { name: "妈妈" }));
 
-    expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-a");
+    expect(screen.getByLabelText("当前路由").textContent).toBe("/app/members/member-a");
     expect(screen.queryByLabelText("搜索档案、会话、资料")).toBeNull();
   });
 
@@ -153,7 +153,7 @@ describe("SearchPopover", () => {
     await user.click(screen.getByRole("button", { name: /血糖咨询/ }));
 
     expect(screen.getByLabelText("当前路由").textContent).toBe(
-      "/members/member-a/conversations/conv-a"
+      "/app/members/member-a/conversations/conv-a"
     );
   });
 
@@ -164,7 +164,7 @@ describe("SearchPopover", () => {
 
     await user.click(screen.getByRole("button", { name: /化验单\.pdf/ }));
 
-    expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-a/documents");
+    expect(screen.getByLabelText("当前路由").textContent).toBe("/app/members/member-a/documents");
   });
 
   it("收起态图标入口共用同一个弹层内容", async () => {

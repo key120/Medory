@@ -33,7 +33,7 @@ export function MemberDocumentsView() {
   return (
     <div className="mx-auto max-w-6xl px-8 py-10">
       <Link
-        to={`/members/${member.id}`}
+        to={`/app/members/${member.id}`}
         className="inline-flex items-center gap-1 text-sm text-accent hover:underline"
       >
         <ChevronLeft className="h-4 w-4" aria-hidden />

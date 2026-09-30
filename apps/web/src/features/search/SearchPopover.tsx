@@ -135,7 +135,7 @@ function SearchPanel({ onNavigate }: { onNavigate: () => void }) {
                       key={m.id}
                       icon={<User className="h-4 w-4 shrink-0 text-house" aria-hidden />}
                       primary={m.name}
-                      onSelect={() => go(`/members/${m.id}`)}
+                      onSelect={() => go(`/app/members/${m.id}`)}
                     />
                   ))}
                 </ul>
@@ -154,7 +154,7 @@ function SearchPanel({ onNavigate }: { onNavigate: () => void }) {
                       primary={conv.title}
                       secondary={conv.member_name}
                       onSelect={() =>
-                        go(`/members/${conv.member_id}/conversations/${conv.id}`)
+                        go(`/app/members/${conv.member_id}/conversations/${conv.id}`)
                       }
                     />
                   ))}
@@ -171,7 +171,7 @@ function SearchPanel({ onNavigate }: { onNavigate: () => void }) {
                       icon={<FileText className="h-4 w-4 shrink-0 text-house" aria-hidden />}
                       primary={doc.file_name}
                       secondary={doc.member_name}
-                      onSelect={() => go(`/members/${doc.member_id}/documents`)}
+                      onSelect={() => go(`/app/members/${doc.member_id}/documents`)}
                     />
                   ))}
                 </ul>

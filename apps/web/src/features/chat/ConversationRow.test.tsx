@@ -30,7 +30,7 @@ function renderRow(value: ConversationSummary = conversation) {
   render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={0}>
-        <MemoryRouter initialEntries={["/members/member-a"]}>
+        <MemoryRouter initialEntries={["/app/members/member-a"]}>
           <ConversationRow memberId="member-a" conversation={value} />
         </MemoryRouter>
       </TooltipProvider>
@@ -51,7 +51,7 @@ describe("ConversationRow", () => {
     renderRow();
 
     const link = screen.getByRole("link", { name: "血糖咨询" });
-    expect(link.getAttribute("href")).toBe("/members/member-a/conversations/conv-a");
+    expect(link.getAttribute("href")).toBe("/app/members/member-a/conversations/conv-a");
     // 行首标记是 CSS 画的圆圈，不是图标字形——8px 尺寸下描边会糊成实心点
     expect(link.querySelectorAll("svg")).toHaveLength(0);
   });

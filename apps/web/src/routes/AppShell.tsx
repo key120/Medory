@@ -39,10 +39,10 @@ export function AppShell() {
   const logout = useLogout();
   const { data: members = [], isLoading } = useMembers();
   const params = useParams();
-  // end:false —— 深层路由（/members/:id/documents）也必须解析出 memberId，
+  // end:false —— 深层路由（/app/members/:id/documents）也必须解析出 memberId，
   // 否则内容区会被判定为「没选中成员」而换成过渡占位。useParams 在本层已能拿到，
   // 但保留这条兜底时必须同样匹配深层路径，不能留一条静默失效的分支。
-  const memberMatch = useMatch({ path: "/members/:memberId", end: false });
+  const memberMatch = useMatch({ path: "/app/members/:memberId", end: false });
   const memberId = params.memberId ?? memberMatch?.params.memberId;
   const navigate = useNavigate();
   // 窄屏（<md 768px）默认收起：固定 280px 的侧栏在手机上会把内容挤到 ~110px，
@@ -58,14 +58,14 @@ export function AppShell() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // 已有档案但 URL 没落到任何成员时（重新登录后进 /、删掉当前成员后退回 /），
+  // 已有档案但 URL 没落到任何成员时（重新登录后进 /app、删掉当前成员后退回 /app），
   // 自动选中列表第一个。firstMemberId 取自渲染侧栏的同一份 members，
-  // 所以「第一个」与用户看到的第一行一致。replace 避免在历史里堆一层空白 /，
+  // 所以「第一个」与用户看到的第一行一致。replace 避免在历史里堆一层空白 /app，
   // 否则按返回会被弹回空页再被重定向。
   const firstMemberId = members[0]?.id;
   useEffect(() => {
     if (memberId || isLoading || !firstMemberId) return;
-    navigate(`/members/${firstMemberId}`, { replace: true });
+    navigate(`/app/members/${firstMemberId}`, { replace: true });
   }, [memberId, isLoading, firstMemberId, navigate]);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -77,7 +77,7 @@ export function AppShell() {
   const avatarInitial = (me?.user.email ?? "").charAt(0).toUpperCase() || "?";
 
   function handleDeleted(deletedMemberId: string) {
-    if (deletedMemberId === memberId) navigate("/");
+    if (deletedMemberId === memberId) navigate("/app");
     setDeletingMember(null);
   }
 

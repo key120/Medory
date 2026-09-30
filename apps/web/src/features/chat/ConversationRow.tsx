@@ -72,7 +72,7 @@ export function ConversationRow({ memberId, conversation, onNavigate }: Conversa
 
   const rename = useRenameConversation(memberId);
   const remove = useDeleteConversation(memberId);
-  const isActive = useMatch(`/members/${memberId}/conversations/${conversation.id}`) !== null;
+  const isActive = useMatch(`/app/members/${memberId}/conversations/${conversation.id}`) !== null;
 
   // 侧栏宽度固定，挂载与标题变化时各测一次就够
   useEffect(() => {
@@ -153,7 +153,7 @@ export function ConversationRow({ memberId, conversation, onNavigate }: Conversa
       <Tooltip>
         <TooltipTrigger asChild>
           <NavLink
-            to={`/members/${memberId}/conversations/${conversation.id}`}
+            to={`/app/members/${memberId}/conversations/${conversation.id}`}
             onClick={onNavigate}
             // className 必须是字符串，不能用 NavLink 的 ({isActive}) => … 函数形式：
             // Radix 的 asChild/Slot 会把 child 的 className 与自己的做字符串拼接，

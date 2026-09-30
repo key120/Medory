@@ -15,7 +15,7 @@ export function RegisterPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  if (me) return <Navigate to="/" replace />;
+  if (me) return <Navigate to="/app" replace />;
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -28,7 +28,7 @@ export function RegisterPage() {
       await register.mutateAsync({ email, password });
       // 注册与登录分离：成功后立即登录建会话
       await login.mutateAsync({ email, password });
-      navigate("/");
+      navigate("/app");
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) setError("该邮箱已注册");
       else setError("注册失败，请重试");

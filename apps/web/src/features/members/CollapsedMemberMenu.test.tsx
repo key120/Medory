@@ -66,7 +66,7 @@ function renderMenu({
   values = members,
   onEdit = vi.fn(),
   onDelete = vi.fn(),
-  route = "/members/member-a",
+  route = "/app/members/member-a",
 }: {
   values?: MemberSummary[];
   onEdit?: ReturnType<typeof vi.fn>;
@@ -122,7 +122,7 @@ describe("CollapsedMemberMenu", () => {
     const user = userEvent.setup();
     // 妈妈有 1 份资料 ⇒ 会渲染出「健康资料」子项；路由停在该子项上
     const withDocs: MemberSummary[] = [{ ...members[0], document_count: 1 }, members[1]];
-    renderMenu({ values: withDocs, route: "/members/member-a/documents" });
+    renderMenu({ values: withDocs, route: "/app/members/member-a/documents" });
 
     await user.click(screen.getByRole("button", { name: "打开档案菜单" }));
 
@@ -154,7 +154,7 @@ describe("CollapsedMemberMenu", () => {
     await user.click(screen.getByRole("button", { name: "打开档案菜单" }));
     await user.click(screen.getByRole("link", { name: "爸爸" }));
 
-    expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-b");
+    expect(screen.getByLabelText("当前路由").textContent).toBe("/app/members/member-b");
     expect(screen.queryByText("健康档案")).toBeNull();
   });
 
@@ -192,7 +192,7 @@ describe("CollapsedMemberMenu", () => {
 
     expect(onDelete).toHaveBeenCalledWith(members[1]);
     expect(screen.queryByText("健康档案")).toBeNull();
-    expect(screen.getByLabelText("当前路由").textContent).toBe("/members/member-a");
+    expect(screen.getByLabelText("当前路由").textContent).toBe("/app/members/member-a");
   });
 });
 
@@ -214,7 +214,7 @@ describe("CollapsedMemberMenu 健康资料入口", () => {
     await user.click(screen.getByRole("button", { name: "展开 妈妈 的二级目录" }));
 
     const link = screen.getByRole("link", { name: /健康资料/ });
-    expect(link.getAttribute("href")).toBe("/members/member-a/documents");
+    expect(link.getAttribute("href")).toBe("/app/members/member-a/documents");
   });
 });
 
@@ -248,7 +248,7 @@ describe("CollapsedMemberMenu 咨询会话子路径", () => {
     await user.click(screen.getByRole("link", { name: "血糖咨询" }));
 
     expect(screen.getByLabelText("当前路由").textContent).toBe(
-      "/members/member-a/conversations/conv-a"
+      "/app/members/member-a/conversations/conv-a"
     );
     expect(screen.queryByText("健康档案")).toBeNull();
   });

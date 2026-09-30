@@ -84,7 +84,7 @@ function renderView() {
   const qc = new QueryClient();
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={["/members/member-1/documents"]}>
+      <MemoryRouter initialEntries={["/app/members/member-1/documents"]}>
         <UploadProvider memberId="member-1">
           <MemberDocumentsView />
         </UploadProvider>
@@ -142,7 +142,7 @@ describe("MemberDocumentsView", () => {
   it("返回成员主页的链接指向该成员", () => {
     renderView();
 
-    expect(screen.getByRole("link", { name: /返回/ }).getAttribute("href")).toBe("/members/member-1");
+    expect(screen.getByRole("link", { name: /返回/ }).getAttribute("href")).toBe("/app/members/member-1");
   });
 
   it("提供「新建会话」入口，点击后导航到成员作用域的新会话路由", async () => {
@@ -161,7 +161,7 @@ describe("MemberDocumentsView", () => {
 
     expect(createConversation).toHaveBeenCalledTimes(1);
     await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith("/members/member-1/conversations/conv-9")
+      expect(navigate).toHaveBeenCalledWith("/app/members/member-1/conversations/conv-9")
     );
   });
 

@@ -82,7 +82,7 @@ function renderView() {
   const qc = new QueryClient();
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={["/members/member-1"]}>
+      <MemoryRouter initialEntries={["/app/members/member-1"]}>
         <UploadProvider memberId="member-1">
           <MemberView />
         </UploadProvider>
@@ -134,7 +134,7 @@ describe("MemberView", () => {
     // 8 = 网格在 2xl 下的 4 列 × 2 行，刚好铺满；改列数就要一并改这个上限
     expect(screen.getAllByTestId(/^doc-thumb$/)).toHaveLength(8);
     expect(screen.getByRole("link", { name: /查看全部/ }).getAttribute("href")).toBe(
-      "/members/member-1/documents"
+      "/app/members/member-1/documents"
     );
   });
 
@@ -226,7 +226,7 @@ describe("MemberView", () => {
 
     expect(createConversation).toHaveBeenCalledTimes(1);
     await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith("/members/member-1/conversations/conv-9")
+      expect(navigate).toHaveBeenCalledWith("/app/members/member-1/conversations/conv-9")
     );
   });
 
@@ -258,7 +258,7 @@ describe("MemberView", () => {
     await user.click(screen.getByRole("button", { name: /新建会话/ }));
 
     await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith("/members/member-1/conversations/conv-9")
+      expect(navigate).toHaveBeenCalledWith("/app/members/member-1/conversations/conv-9")
     );
   });
 

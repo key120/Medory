@@ -14,14 +14,14 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  if (me) return <Navigate to="/" replace />;
+  if (me) return <Navigate to="/app" replace />;
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     try {
       await login.mutateAsync({ email, password });
-      navigate("/");
+      navigate("/app");
     } catch (err) {
       setError(err instanceof ApiError && err.status === 401 ? "邮箱或密码错误" : "登录失败，请重试");
     }

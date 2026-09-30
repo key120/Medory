@@ -23,8 +23,8 @@ export function MemberRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const hasDocuments = member.document_count > 0;
   const hasConversations = member.conversation_count > 0;
-  const onDocumentsRoute = useMatch(`/members/${member.id}/documents`) !== null;
-  const onConversationsRoute = useMatch(`/members/${member.id}/conversations/*`) !== null;
+  const onDocumentsRoute = useMatch(`/app/members/${member.id}/documents`) !== null;
+  const onConversationsRoute = useMatch(`/app/members/${member.id}/conversations/*`) !== null;
   const onDeepRoute = onDocumentsRoute || onConversationsRoute;
   const [expanded, setExpanded] = useState(onDeepRoute);
   // 走进该成员的资料/会话深路由时自动展开，让用户看清自己在哪。
@@ -87,7 +87,7 @@ export function MemberRow({
           <span className="ml-1 h-6 w-5 shrink-0" aria-hidden />
         )}
         <NavLink
-          to={`/members/${member.id}`}
+          to={`/app/members/${member.id}`}
           onClick={onNavigate}
           // 双击整行等于点箭头：箭头只有 20px 宽，是个很难瞄的靶子。
           // 无子目录时不响应（没有可展开的东西）。select-none 防止双击选中成员名。
@@ -147,7 +147,7 @@ export function MemberRow({
           <div ref={subtreeRef} className="overflow-hidden" aria-hidden={!showChildren}>
             {hasDocuments && (
               <NavLink
-                to={`/members/${member.id}/documents`}
+                to={`/app/members/${member.id}/documents`}
                 onClick={onNavigate}
                 className={({ isActive }) =>
                   cn(

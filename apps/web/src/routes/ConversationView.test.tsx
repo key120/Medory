@@ -186,7 +186,7 @@ describe("ConversationView", () => {
     await user.click(button);
 
     expect(createConversation).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/members/member-1/conversations/conv-9"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/app/members/member-1/conversations/conv-9"));
   });
 
   it("空会话也能新建会话（入口不随消息数消失）", () => {

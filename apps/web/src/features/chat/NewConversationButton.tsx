@@ -27,7 +27,7 @@ export function NewConversationButton({ memberId }: { memberId: string | undefin
     setFailed(false);
     try {
       const conversation = await createConversation.mutateAsync();
-      navigate(`/members/${memberId}/conversations/${conversation.id}`);
+      navigate(`/app/members/${memberId}/conversations/${conversation.id}`);
     } catch {
       setFailed(true);
     }

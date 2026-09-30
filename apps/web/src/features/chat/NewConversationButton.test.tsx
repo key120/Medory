@@ -55,7 +55,7 @@ describe("NewConversationButton", () => {
     await user.click(screen.getByRole("button", { name: /新建会话/ }));
 
     expect(createConversation).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/members/member-1/conversations/conv-9"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/app/members/member-1/conversations/conv-9"));
   });
 
   it("失败时用 role=alert 播报，且绝不导航", async () => {

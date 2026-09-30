@@ -80,7 +80,7 @@ export function MemberFormDialog(props: MemberFormDialogProps) {
       if (mode === "create") {
         const member = await create.mutateAsync(formValuesToCreateInput(values));
         onOpenChange(false);
-        navigate(`/members/${member.id}`);
+        navigate(`/app/members/${member.id}`);
       } else {
         await update.mutateAsync({
           memberId: props.member.id,

@@ -131,7 +131,7 @@ function LayoutProbe() {
   );
 }
 
-function renderShell(path = "/") {
+function renderShell(path = "/app") {
   // AppShell 现在在选中成员时挂载 UploadProvider（内部用 useUploadQueue → useQueryClient），
   // 所以需要真实的 QueryClient；上传流程本身不在本文件触发。
   const queryClient = new QueryClient();
@@ -140,7 +140,7 @@ function renderShell(path = "/") {
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route element={<LayoutProbe />}>
-            <Route path="/" element={<AppShell />}>
+            <Route path="/app" element={<AppShell />}>
               <Route path="members/:memberId" element={<p>成员内容</p>} />
               <Route path="members/:memberId/documents" element={<p>资料内容</p>} />
               <Route
@@ -175,7 +175,7 @@ describe("AppShell member management", () => {
 
   it("passes the active member and opens edit mode for the selected member", async () => {
     const user = userEvent.setup();
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     expect(screen.getByText("active:member-a")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "编辑妈妈" }));
@@ -186,7 +186,7 @@ describe("AppShell member management", () => {
 
   it("收起后账户区仍被压在侧栏最底部（有 flex-1 占位顶着）", async () => {
     const user = userEvent.setup();
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
     const aside = document.querySelector("aside")!;
     // 展开态：成员树那块就是撑高的 flex-1
     const grower = (el: Element) => el.className.includes("flex-1");
@@ -203,7 +203,7 @@ describe("AppShell member management", () => {
 
   it("展开态侧栏宽 280px，收起后只剩图标轨", async () => {
     const user = userEvent.setup();
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
     const aside = document.querySelector("aside")!;
 
     // 280px 而非 Tailwind 的 w-64(256px)：会话标题是树里最长的一列，多出的 24px
@@ -217,7 +217,7 @@ describe("AppShell member management", () => {
   });
 
   it("「新建档案」按钮用全圆角，与全站按钮一致", () => {
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     const button = screen.getByRole("button", { name: "新建档案" });
     const classes = button.className.split(" ");
@@ -229,7 +229,7 @@ describe("AppShell member management", () => {
 
   it("收起前后头像的水平位置不变（两态同 px-3、同 p-1、不居中）", async () => {
     const user = userEvent.setup();
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
     const footer = () => document.querySelector("aside")!.lastElementChild!.className;
     const trigger = () => screen.getByRole("button", { name: "账户菜单" }).className;
 
@@ -249,7 +249,7 @@ describe("AppShell member management", () => {
 
   it("shows expand, create, search, and member-menu icon buttons when collapsed", async () => {
     const user = userEvent.setup();
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     await user.click(screen.getByRole("button", { name: "收起侧栏" }));
 
@@ -261,7 +261,7 @@ describe("AppShell member management", () => {
 
   it("opens create mode from the collapsed icon button", async () => {
     const user = userEvent.setup();
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     await user.click(screen.getByRole("button", { name: "收起侧栏" }));
     await user.click(screen.getByRole("button", { name: "新建档案" }));
@@ -271,7 +271,7 @@ describe("AppShell member management", () => {
 
   it("selects the remaining member after deleting the current one", async () => {
     const user = userEvent.setup();
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     await user.click(screen.getByRole("button", { name: "删除妈妈" }));
     expect(screen.getByText("正在删除：妈妈")).toBeTruthy();
@@ -279,73 +279,73 @@ describe("AppShell member management", () => {
     setMembers([memberB]);
     await user.click(screen.getByRole("button", { name: "完成删除" }));
 
-    // 先回到 /，再由自动选中落到剩下的第一个档案，而不是停在空内容区
-    await waitFor(() => expect(pathText()).toBe("/members/member-b"));
+    // 先回到 /app，再由自动选中落到剩下的第一个档案，而不是停在空内容区
+    await waitFor(() => expect(pathText()).toBe("/app/members/member-b"));
   });
 
   it("falls back to the empty state after deleting the last member", async () => {
     const user = userEvent.setup();
     setMembers([memberA]);
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     await user.click(screen.getByRole("button", { name: "删除妈妈" }));
     setMembers([]);
     await user.click(screen.getByRole("button", { name: "完成删除" }));
 
-    // 列表空了就不能再往任何成员跳，否则会在 / 与失效 id 之间来回重定向
+    // 列表空了就不能再往任何成员跳，否则会在 /app 与失效 id 之间来回重定向
     await waitFor(() => expect(screen.getByRole("button", { name: "创建第一个档案" })).toBeTruthy());
-    expect(pathText()).toBe("/");
+    expect(pathText()).toBe("/app");
   });
 
   it("keeps the current URL after deleting another member", async () => {
     const user = userEvent.setup();
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     await user.click(screen.getByRole("button", { name: "删除爸爸" }));
     expect(screen.getByText("正在删除：爸爸")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "完成删除" }));
 
-    expect(pathText()).toBe("/members/member-a");
+    expect(pathText()).toBe("/app/members/member-a");
   });
 
   it("shows the existing empty state for an empty member list at the root", () => {
     setMembers([]);
-    renderShell("/");
+    renderShell("/app");
 
     expect(screen.getByRole("button", { name: "创建第一个档案" })).toBeTruthy();
   });
 
   it("auto-selects the first member when landing on the root", async () => {
-    renderShell("/");
+    renderShell("/app");
 
-    // 重新登录后进 / 不该停在空内容区；「第一个」就是侧栏第一行
-    await waitFor(() => expect(pathText()).toBe("/members/member-a"));
+    // 重新登录后进 /app 不该停在空内容区；「第一个」就是侧栏第一行
+    await waitFor(() => expect(pathText()).toBe("/app/members/member-a"));
     expect(screen.getByText("active:member-a")).toBeTruthy();
   });
 
   it("does not auto-select while the member list is still loading", () => {
     vi.mocked(useMembers).mockReturnValue({ data: undefined, isLoading: true } as never);
-    renderShell("/");
+    renderShell("/app");
 
-    expect(pathText()).toBe("/");
+    expect(pathText()).toBe("/app");
   });
 
   it("renders the outlet on the nested documents route instead of the pick-a-member hint", () => {
-    // 深层路由（/members/:id/documents）必须仍被判定为「选中了成员」，
+    // 深层路由（/app/members/:id/documents）必须仍被判定为「选中了成员」，
     // 否则资料页会被替换成占位内容
-    renderShell("/members/member-a/documents");
+    renderShell("/app/members/member-a/documents");
 
     expect(screen.getByText("资料内容")).toBeTruthy();
   });
 
   it("keeps the member marked active on the nested documents route", () => {
-    renderShell("/members/member-a/documents");
+    renderShell("/app/members/member-a/documents");
 
     expect(screen.getByText("active:member-a")).toBeTruthy();
   });
 
   it("no longer renders a top toolbar in the content area", () => {
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     // 上传入口下沉到各视图（成员页「最近资料」行、资料页标题行），
     // shell 不再为它占一条 h-16 工具带
@@ -353,7 +353,7 @@ describe("AppShell member management", () => {
   });
 
   it("does not render a disabled placeholder for the M3 conversation action", () => {
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     // 预留布局但不放假按钮。搜索入口（M3 任务 10）的标题含「会话」二字是正常的；
     // 该断言的意图是：shell 里任何按钮都必须是真实功能，不允许 disabled 占位。
@@ -383,13 +383,13 @@ describe("AppShell 搜索入口", () => {
   });
 
   it("展开态在 header 里提供搜索图标入口", () => {
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     expect(screen.getByRole("button", { name: "搜索" })).toBeTruthy();
   });
 
   it("展开态不再有搜索框样入口，且 header 内搜索图标排在收起按钮之前", () => {
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     // 旧的搜索框样按钮（整行、带「搜索档案 / 会话 / 资料」文案）必须彻底消失
     expect(screen.queryByRole("button", { name: "搜索档案 / 会话 / 资料" })).toBeNull();
@@ -410,7 +410,7 @@ describe("AppShell 搜索入口", () => {
 
   it("折叠态 hover 搜索图标后出现名称气泡", async () => {
     const user = userEvent.setup();
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     await user.click(screen.getByRole("button", { name: "收起侧栏" }));
     // 未 hover 时不该有任何气泡
@@ -428,7 +428,7 @@ describe("AppShell 搜索入口", () => {
     const user = userEvent.setup();
     const mutate = vi.fn();
     vi.mocked(useLogout).mockReturnValue({ mutate } as never);
-    renderShell("/members/member-a");
+    renderShell("/app/members/member-a");
 
     const trigger = screen.getByRole("button", { name: "账户菜单" });
     // 头像首字母 + 完整 email 都在触发器里
@@ -464,7 +464,7 @@ describe("AppShell 搜索入口", () => {
     );
 
     const user = userEvent.setup({ delay: null });
-    renderShell("/");
+    renderShell("/app");
 
     await user.click(screen.getByRole("button", { name: "搜索" }));
     const input = await screen.findByLabelText("搜索档案、会话、资料");
@@ -473,7 +473,7 @@ describe("AppShell 搜索入口", () => {
 
     await user.click(screen.getByRole("button", { name: /血糖咨询/ }));
 
-    await waitFor(() => expect(pathText()).toBe("/members/member-a/conversations/conv-1"));
+    await waitFor(() => expect(pathText()).toBe("/app/members/member-a/conversations/conv-1"));
     expect(screen.queryByLabelText("搜索档案、会话、资料")).toBeNull();
   });
 });
