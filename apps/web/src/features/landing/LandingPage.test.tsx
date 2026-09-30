@@ -65,13 +65,14 @@ describe("LandingPage", () => {
     renderPage();
     expect(inDocument(screen.getByText("家庭多成员建档"))).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: /跳到第 3 页/ }));
-    expect(inDocument(screen.getByText("指标趋势与异常识别"))).toBe(true);
+    expect(inDocument(screen.getByText("AI 有引用可溯源问答"))).toBe(true);
   });
 
   it("滚轮向下步进到第 2 页", () => {
     vi.mocked(useMe).mockReturnValue({ data: null, isLoading: false } as never);
     renderPage();
-    fireEvent.wheel(screen.getByRole("button", { name: /登录/ }).closest(".flex.h-screen")!, { deltaY: 120 });
+    const root = document.querySelector(".relative.flex.h-screen")!;
+    fireEvent.wheel(root, { deltaY: 120 });
     expect(inDocument(screen.getByText("上传医疗资料"))).toBe(true);
   });
 });

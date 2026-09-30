@@ -37,14 +37,14 @@ export function LandingPage() {
   }, []);
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-canvas" onWheel={onWheel}>
-      {/* 品牌栏 */}
-      <header className="flex shrink-0 items-center justify-between px-6 py-4 sm:px-10">
+    <div className="relative flex h-screen flex-col overflow-hidden bg-canvas" onWheel={onWheel}>
+      {/* 品牌栏：固定 60px 高（用户指定），内容垂直居中 */}
+      <header className="flex h-[60px] shrink-0 items-center justify-between px-6 sm:px-10">
         <span className="text-lg font-bold text-brand">Medory</span>
         <button
           type="button"
           onClick={() => navigate(me ? "/app" : "/login")}
-          className="flex items-center gap-2 rounded-pill bg-accent px-6 py-2.5 text-sm font-medium text-white transition-all hover:bg-accent/90 active:scale-95"
+          className="flex h-9 items-center gap-2 rounded-pill bg-accent px-6 text-sm font-medium text-white transition-all hover:bg-accent/90 active:scale-95"
         >
           {me ? "进入产品" : "登录"}
           <ArrowRight className="h-4 w-4" />
@@ -53,7 +53,7 @@ export function LandingPage() {
 
       {/* 舞台：左文案 + 右（更大比例）仿真 */}
       <main className="flex min-h-0 flex-1 items-center justify-center px-6 sm:px-10">
-        <div key={slide.id} className="flex w-full max-w-5xl flex-col items-center gap-8 animate-in fade-in duration-300 md:flex-row md:gap-16">
+        <div key={slide.id} className="flex w-full max-w-6xl flex-col items-center gap-8 animate-in fade-in duration-300 md:flex-row md:gap-16">
           <div className="max-w-sm text-center md:text-left">
             <p className="text-sm font-medium text-ink-soft">{`0${index + 1} / 0${SLIDES.length}`}</p>
             <h2 className="mt-2 text-2xl font-bold text-brand sm:text-3xl">{slide.title}</h2>
@@ -65,18 +65,21 @@ export function LandingPage() {
         </div>
       </main>
 
-      {/* 圆点指示器 */}
-      <footer className="flex shrink-0 items-center justify-center gap-3 px-6 py-5">
+      {/* 圆点指示器：纵向贴右侧，与上下滚动方向一致 */}
+      <div className="absolute right-5 top-1/2 flex -translate-y-1/2 flex-col items-center gap-2.5 sm:right-8">
         {SLIDES.map((s, i) => (
           <button
             key={s.id}
             type="button"
             aria-label={`跳到第 ${i + 1} 页：${s.title}`}
             onClick={() => setIndex(i)}
-            className={"h-2.5 w-2.5 rounded-full transition-all " + (i === index ? "w-6 bg-accent" : "w-2.5 bg-black/15 hover:bg-black/30")}
+            className={
+              "h-2.5 w-2.5 rounded-full transition-all " +
+              (i === index ? "h-5 w-2.5 bg-accent" : "h-2.5 w-2.5 bg-black/15 hover:bg-black/30")
+            }
           />
         ))}
-      </footer>
+      </div>
     </div>
   );
 }
