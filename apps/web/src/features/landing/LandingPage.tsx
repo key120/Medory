@@ -73,7 +73,7 @@ export function LandingPage() {
             type="button"
             aria-label={`跳到第 ${i + 1} 页：${s.title}`}
             onClick={() => setIndex(i)}
-            className={"h-2.5 w-2.5 rounded-full transition-all " + (i === index ? "w-6 bg-accent" : "w-2.5 bg-ink/15 hover:bg-ink/30")}
+            className={"h-2.5 w-2.5 rounded-full transition-all " + (i === index ? "w-6 bg-accent" : "w-2.5 bg-black/15 hover:bg-black/30")}
           />
         ))}
       </footer>
