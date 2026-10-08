@@ -11,7 +11,7 @@ interface EditableMetaProps {
 }
 
 /**
- * 可编辑的 Meta 组件：查看态显示主题绿字体 + 悬浮图标，编辑态显示输入框
+ * 可编辑的 Meta 组件：查看态显示金色字体 + 悬浮图标，编辑态显示输入框
  */
 export function EditableMeta({ label, value, field, onSave, disabled }: EditableMetaProps) {
   const [isEditing, setIsEditing] = useState(false);
@@ -121,7 +121,7 @@ export function EditableMeta({ label, value, field, onSave, disabled }: Editable
     );
   }
 
-  // 查看态：主题绿字体 + 悬浮图标
+  // 查看态：金色字体 + 悬浮图标
   return (
     <>
       <dt className="text-ink-soft">{label}</dt>
@@ -129,7 +129,7 @@ export function EditableMeta({ label, value, field, onSave, disabled }: Editable
         <span
           onDoubleClick={handleDoubleClick}
           className={cn(
-            "min-w-0 truncate text-accent",
+            "min-w-0 truncate text-amber-600",
             !disabled && "cursor-pointer hover:underline"
           )}
           title={disabled ? undefined : "双击编辑"}

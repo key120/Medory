@@ -74,24 +74,57 @@ export function useReparseDocument(memberId: string | undefined) {
   });
 }
 
+/** `useUpdateDocument` 乐观更新的回滚快照。 */
+type UpdateContext = {
+  listKey: ReturnType<typeof documentsQueryKey>;
+  detailKey: ReturnType<typeof documentQueryKey>;
+  prevList: DocumentSummary[] | undefined;
+  prevDetail: DocumentDetail | undefined;
+};
+
 /**
  * 更新文档元数据（手动修正 doc_date 和 institution）
+ *
+ * **乐观更新**：`onMutate` 里就把两处缓存的字段换掉，所以弹窗在回车那一刻即刻
+ * 显示新值。失败时 `onError` 按快照回滚——否则界面会留着一个服务端并不存在的值。
+ *
+ * 先 `cancelQueries` 再写缓存：一个在途的 GET 会带着旧值返回并盖掉乐观值。
  */
 export function useUpdateDocument(memberId: string | undefined) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async ({
-      docId,
-      input,
-    }: {
-      docId: string;
-      input: { doc_date?: string | null; institution?: string | null };
-    }) => {
+  return useMutation<
+    { ok: true },
+    Error,
+    { docId: string; input: { doc_date?: string | null; institution?: string | null } },
+    UpdateContext
+  >({
+    mutationFn: async ({ docId, input }) => {
       return api.patch(`/api/members/${memberId}/documents/${docId}`, input);
     },
-    onSuccess: async (_data, { docId }) => {
+    onMutate: async ({ docId, input }) => {
+      const listKey = documentsQueryKey(memberId);
+      const detailKey = documentQueryKey(memberId, docId);
+      await qc.cancelQueries({ queryKey: listKey, exact: true });
+      await qc.cancelQueries({ queryKey: detailKey, exact: true });
+      const prevList = qc.getQueryData<DocumentSummary[]>(listKey);
+      const prevDetail = qc.getQueryData<DocumentDetail>(detailKey);
+      qc.setQueryData<DocumentSummary[]>(listKey, (current) =>
+        current?.map((item) => (item.id === docId ? { ...item, ...input } : item))
+      );
+      qc.setQueryData<DocumentDetail>(detailKey, (current) =>
+        current ? { ...current, ...input } : current
+      );
+      return { listKey, detailKey, prevList, prevDetail };
+    },
+    onError: (_error, _variables, context) => {
+      if (!context) return;
+      if (context.prevList) qc.setQueryData(context.listKey, context.prevList);
+      if (context.prevDetail) qc.setQueryData(context.detailKey, context.prevDetail);
+    },
+    // 成功与失败都回到服务端真值：成功时重取的值与乐观值一致，界面不会闪
+    onSettled: (_data, _error, { docId }) => {
       if (!memberId) return;
-      await invalidateDocumentQueries(qc, memberId, docId);
+      void invalidateDocumentQueries(qc, memberId, docId);
     },
   });
 }
