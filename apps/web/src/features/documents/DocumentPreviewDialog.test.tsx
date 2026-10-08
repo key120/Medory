@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DocumentDetail, DocumentSummary } from "@medory/shared";
 import { DocumentPreviewDialog } from "./DocumentPreviewDialog";
-import { useDocument, useDeleteDocument, useReparseDocument } from "./useDocuments";
+import { useDocument, useDeleteDocument, useReparseDocument, useUpdateDocument } from "./useDocuments";
 
 vi.mock("./useDocuments", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./useDocuments")>();
@@ -13,6 +13,7 @@ vi.mock("./useDocuments", async (importOriginal) => {
     useDocument: vi.fn(),
     useDeleteDocument: vi.fn(),
     useReparseDocument: vi.fn(),
+    useUpdateDocument: vi.fn(),
   };
 });
 
@@ -20,6 +21,7 @@ afterEach(() => cleanup());
 
 const deleteMutate = vi.fn();
 const reparseMutate = vi.fn();
+const updateMutate = vi.fn();
 
 function summary(overrides: Partial<DocumentSummary> = {}): DocumentSummary {
   return {
@@ -67,8 +69,10 @@ function renderDialog(doc: DocumentSummary | null = summary()) {
 beforeEach(() => {
   deleteMutate.mockReset();
   reparseMutate.mockReset();
+  updateMutate.mockReset();
   vi.mocked(useDeleteDocument).mockReturnValue({ mutateAsync: deleteMutate, isPending: false } as never);
   vi.mocked(useReparseDocument).mockReturnValue({ mutateAsync: reparseMutate, isPending: false } as never);
+  vi.mocked(useUpdateDocument).mockReturnValue({ mutateAsync: updateMutate, isPending: false } as never);
   setDetail(detail());
 });
 
@@ -242,5 +246,118 @@ describe("DocumentPreviewDialog", () => {
     renderDialog(summary({ parse_status: "failed", parse_error: "SCANNED_PDF_UNSUPPORTED" }));
 
     expect(screen.getByText(/SCANNED_PDF_UNSUPPORTED/)).toBeTruthy();
+  });
+
+  it("双击就诊日期进入编辑模式", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    const dateText = screen.getByText("2026-03-14");
+    await user.dblClick(dateText);
+
+    // 应该显示日期输入框
+    const input = screen.getByDisplayValue("2026-03-14") as HTMLInputElement;
+    expect(input).toBeTruthy();
+    expect(input.type).toBe("date");
+  });
+
+  it("编辑就诊日期后按回车保存", async () => {
+    const user = userEvent.setup();
+    updateMutate.mockResolvedValue(undefined);
+    renderDialog();
+
+    const dateText = screen.getByText("2026-03-14");
+    await user.dblClick(dateText);
+
+    const input = screen.getByDisplayValue("2026-03-14") as HTMLInputElement;
+    await user.clear(input);
+    await user.type(input, "2026-03-20");
+    await user.keyboard("{Enter}");
+
+    expect(updateMutate).toHaveBeenCalledWith({
+      docId: "doc-1",
+      input: { doc_date: "2026-03-20" },
+    });
+  });
+
+  it("编辑机构后失焦保存", async () => {
+    const user = userEvent.setup();
+    updateMutate.mockResolvedValue(undefined);
+    renderDialog();
+
+    const instText = screen.getByText("浙一医院");
+    await user.dblClick(instText);
+
+    const input = screen.getByDisplayValue("浙一医院") as HTMLInputElement;
+    await user.clear(input);
+    await user.type(input, "北京协和医院");
+    // 点击弹窗内其他区域（标题）触发失焦，而非 body（Dialog 打开时 body 有 pointer-events: none）
+    await user.click(screen.getByText("化验单.jpg"));
+
+    expect(updateMutate).toHaveBeenCalledWith({
+      docId: "doc-1",
+      input: { institution: "北京协和医院" },
+    });
+  });
+
+  it("点击编辑图标进入编辑模式", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    // 悬浮在机构文本上显示图标
+    const instText = screen.getByText("浙一医院");
+    await user.hover(instText);
+
+    // 点击编辑图标（机构的编辑图标）
+    const editButtons = screen.getAllByTitle("编辑");
+    // 机构的编辑图标应该是第二个（第一个是就诊日期的）
+    await user.click(editButtons[1]);
+
+    const input = screen.getByDisplayValue("浙一医院") as HTMLInputElement;
+    expect(input).toBeTruthy();
+  });
+
+  it("点击日期图标进入编辑模式", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    // 悬浮在日期文本上显示图标
+    const dateText = screen.getByText("2026-03-14");
+    await user.hover(dateText);
+
+    // 点击日期图标
+    const calendarButton = screen.getByTitle("编辑日期");
+    await user.click(calendarButton);
+
+    const input = screen.getByDisplayValue("2026-03-14") as HTMLInputElement;
+    expect(input).toBeTruthy();
+    expect(input.type).toBe("date");
+  });
+
+  it("空值显示为横线", () => {
+    setDetail(detail({ doc_date: null, institution: null }));
+    renderDialog(summary({ doc_date: null, institution: null }));
+
+    // 查找所有横线
+    const dashes = screen.getAllByText("—");
+    expect(dashes.length).toBeGreaterThanOrEqual(2); // 至少就诊日期和机构都是横线
+  });
+
+  it("编辑时按 Escape 取消编辑", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    const dateText = screen.getByText("2026-03-14");
+    await user.dblClick(dateText);
+
+    const input = screen.getByDisplayValue("2026-03-14") as HTMLInputElement;
+    await user.clear(input);
+    await user.type(input, "2026-03-20");
+    await user.keyboard("{Escape}");
+
+    // 不应该调用保存
+    expect(updateMutate).not.toHaveBeenCalled();
+    // 应该恢复显示原始值
+    expect(screen.getByText("2026-03-14")).toBeTruthy();
   });
 });

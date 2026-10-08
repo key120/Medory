@@ -75,6 +75,28 @@ export function useReparseDocument(memberId: string | undefined) {
 }
 
 /**
+ * 更新文档元数据（手动修正 doc_date 和 institution）
+ */
+export function useUpdateDocument(memberId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      docId,
+      input,
+    }: {
+      docId: string;
+      input: { doc_date?: string | null; institution?: string | null };
+    }) => {
+      return api.patch(`/api/members/${memberId}/documents/${docId}`, input);
+    },
+    onSuccess: async (_data, { docId }) => {
+      if (!memberId) return;
+      await invalidateDocumentQueries(qc, memberId, docId);
+    },
+  });
+}
+
+/**
  * 批量下载选中文档：POST 文档 id 列表，服务端打包回 zip，浏览器侧经临时
  * object URL 触发保存为「健康资料.zip」，随即释放 URL。纯副作用、不改任何缓存。
  */

@@ -10,7 +10,12 @@ import type {
   ParseStatus,
   PresignResponse,
 } from "@medory/shared";
-import { batchDownloadRequestSchema, normalizeDocType, presignRequestSchema } from "@medory/shared";
+import {
+  batchDownloadRequestSchema,
+  normalizeDocType,
+  presignRequestSchema,
+  updateDocumentRequestSchema,
+} from "@medory/shared";
 import {
   buildR2Key,
   buildThumbKey,
@@ -433,6 +438,48 @@ documents.get("/:docId", requireMemberAccess, requireDocumentAccess, async (c) =
     } satisfies DocumentDetail,
     200
   );
+});
+
+// ---- 更新元数据：手动修正 doc_date 和 institution ----
+documents.patch("/:docId", requireMemberAccess, requireDocumentAccess, async (c) => {
+  const parsed = updateDocumentRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: "VALIDATION", details: parsed.error.flatten() }, 400);
+
+  const documentId = c.get("docId");
+  const memberId = c.get("memberId");
+  const userId = c.get("userId");
+  const { doc_date, institution } = parsed.data;
+
+  // 至少提供一个字段
+  if (doc_date === undefined && institution === undefined) {
+    return c.json({ error: "VALIDATION", details: { _errors: ["至少提供一个字段"] } }, 400);
+  }
+
+  // 构建动态 UPDATE 语句
+  const updates: string[] = [];
+  const binds: (string | null)[] = [];
+
+  if (doc_date !== undefined) {
+    updates.push("doc_date = ?");
+    binds.push(doc_date);
+  }
+  if (institution !== undefined) {
+    updates.push("institution = ?");
+    binds.push(institution);
+  }
+
+  const result = await c.env.DB.prepare(
+    `UPDATE documents SET ${updates.join(", ")} WHERE id = ? AND member_id = ? AND user_id = ?`
+  )
+    .bind(...binds, documentId, memberId, userId)
+    .run();
+
+  // 三重作用域：0 行说明文档不存在或不属于当前用户
+  if (result.meta.changes === 0) {
+    return c.json({ error: "NOT_FOUND" }, 404);
+  }
+
+  return c.json({ ok: true }, 200);
 });
 
 // ---- 原件：302 到短时签名的 GET URL（键含当前成员前缀）----

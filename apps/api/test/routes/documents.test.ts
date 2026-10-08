@@ -886,3 +886,181 @@ describe("batch download", () => {
     expect(await res.json()).toEqual({ error: "BATCH_TOO_LARGE" });
   });
 });
+
+// ============ PATCH 端点：手动修正 doc_date 和 institution ============
+describe("PATCH /api/members/:memberId/documents/:docId - 手动修正元数据", () => {
+  it("成功更新 doc_date", async () => {
+    const user = await registerUser(app, env, "patch1@example.com");
+    const member = await createMemberFor(app, env, user.cookie, "档案");
+    const doc = await seedPendingDocument(env, user.userId, member, "patch-d1", "p1".padEnd(64, "0"));
+
+    const res = await app.request(
+      `${docsBase(member)}/${doc.id}`,
+      {
+        method: "PATCH",
+        headers: { cookie: user.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ doc_date: "2024-03-15" }),
+      },
+      env
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+
+    // 验证数据库已更新
+    const row = await env.DB.prepare("SELECT doc_date FROM documents WHERE id = ?")
+      .bind(doc.id)
+      .first<{ doc_date: string | null }>();
+    expect(row?.doc_date).toBe("2024-03-15");
+  });
+
+  it("成功更新 institution", async () => {
+    const user = await registerUser(app, env, "patch2@example.com");
+    const member = await createMemberFor(app, env, user.cookie, "档案");
+    const doc = await seedPendingDocument(env, user.userId, member, "patch-d2", "p2".padEnd(64, "0"));
+
+    const res = await app.request(
+      `${docsBase(member)}/${doc.id}`,
+      {
+        method: "PATCH",
+        headers: { cookie: user.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ institution: "北京协和医院" }),
+      },
+      env
+    );
+
+    expect(res.status).toBe(200);
+    const row = await env.DB.prepare("SELECT institution FROM documents WHERE id = ?")
+      .bind(doc.id)
+      .first<{ institution: string | null }>();
+    expect(row?.institution).toBe("北京协和医院");
+  });
+
+  it("成功同时更新 doc_date 和 institution", async () => {
+    const user = await registerUser(app, env, "patch3@example.com");
+    const member = await createMemberFor(app, env, user.cookie, "档案");
+    const doc = await seedPendingDocument(env, user.userId, member, "patch-d3", "p3".padEnd(64, "0"));
+
+    const res = await app.request(
+      `${docsBase(member)}/${doc.id}`,
+      {
+        method: "PATCH",
+        headers: { cookie: user.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ doc_date: "2024-03-15", institution: "上海瑞金医院" }),
+      },
+      env
+    );
+
+    expect(res.status).toBe(200);
+    const row = await env.DB.prepare("SELECT doc_date, institution FROM documents WHERE id = ?")
+      .bind(doc.id)
+      .first<{ doc_date: string | null; institution: string | null }>();
+    expect(row?.doc_date).toBe("2024-03-15");
+    expect(row?.institution).toBe("上海瑞金医院");
+  });
+
+  it("将 doc_date 更新为 null", async () => {
+    const user = await registerUser(app, env, "patch4@example.com");
+    const member = await createMemberFor(app, env, user.cookie, "档案");
+    const doc = await seedPendingDocument(env, user.userId, member, "patch-d4", "p4".padEnd(64, "0"));
+
+    // 先设置一个日期
+    await env.DB.prepare("UPDATE documents SET doc_date = '2024-01-01' WHERE id = ?")
+      .bind(doc.id)
+      .run();
+
+    // 更新为 null
+    const res = await app.request(
+      `${docsBase(member)}/${doc.id}`,
+      {
+        method: "PATCH",
+        headers: { cookie: user.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ doc_date: null }),
+      },
+      env
+    );
+
+    expect(res.status).toBe(200);
+    const row = await env.DB.prepare("SELECT doc_date FROM documents WHERE id = ?")
+      .bind(doc.id)
+      .first<{ doc_date: string | null }>();
+    expect(row?.doc_date).toBeNull();
+  });
+
+  it("日期格式无效返回 400", async () => {
+    const user = await registerUser(app, env, "patch5@example.com");
+    const member = await createMemberFor(app, env, user.cookie, "档案");
+    const doc = await seedPendingDocument(env, user.userId, member, "patch-d5", "p5".padEnd(64, "0"));
+
+    const res = await app.request(
+      `${docsBase(member)}/${doc.id}`,
+      {
+        method: "PATCH",
+        headers: { cookie: user.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ doc_date: "2024/03/15" }), // 错误格式
+      },
+      env
+    );
+
+    expect(res.status).toBe(400);
+    const body = await res.json<{ error: string }>();
+    expect(body.error).toBe("VALIDATION");
+  });
+
+  it("空请求体返回 400", async () => {
+    const user = await registerUser(app, env, "patch6@example.com");
+    const member = await createMemberFor(app, env, user.cookie, "档案");
+    const doc = await seedPendingDocument(env, user.userId, member, "patch-d6", "p6".padEnd(64, "0"));
+
+    const res = await app.request(
+      `${docsBase(member)}/${doc.id}`,
+      {
+        method: "PATCH",
+        headers: { cookie: user.cookie, "content-type": "application/json" },
+        body: JSON.stringify({}),
+      },
+      env
+    );
+
+    expect(res.status).toBe(400);
+  });
+
+  it("跨成员更新返回 404", async () => {
+    const userA = await registerUser(app, env, "patch-a@example.com");
+    const userB = await registerUser(app, env, "patch-b@example.com");
+    const memberA = await createMemberFor(app, env, userA.cookie, "A");
+    const memberB = await createMemberFor(app, env, userB.cookie, "B");
+    const doc = await seedPendingDocument(env, userA.userId, memberA, "patch-d7", "p7".padEnd(64, "0"));
+
+    const res = await app.request(
+      `${docsBase(memberB)}/${doc.id}`,
+      {
+        method: "PATCH",
+        headers: { cookie: userB.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ doc_date: "2024-03-15" }),
+      },
+      env
+    );
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+  });
+
+  it("未登录返回 401", async () => {
+    const user = await registerUser(app, env, "patch-unauth@example.com");
+    const member = await createMemberFor(app, env, user.cookie, "档案");
+    const doc = await seedPendingDocument(env, user.userId, member, "patch-d8", "p8".padEnd(64, "0"));
+
+    const res = await app.request(
+      `${docsBase(member)}/${doc.id}`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ doc_date: "2024-03-15" }),
+      },
+      env
+    );
+
+    expect(res.status).toBe(401);
+  });
+});

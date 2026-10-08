@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StatusBadge } from "./DocumentCard";
 import { docTypeLabel } from "./docLabels";
-import { useDeleteDocument, useDocument, useReparseDocument } from "./useDocuments";
+import { useDeleteDocument, useDocument, useReparseDocument, useUpdateDocument } from "./useDocuments";
+import { EditableMeta } from "./EditableMeta";
 
 interface DocumentPreviewDialogProps {
   document: DocumentSummary | null;
@@ -23,6 +24,7 @@ export function DocumentPreviewDialog({
   const { data: detail } = useDocument(memberId, document?.id);
   const deleteDocument = useDeleteDocument(memberId);
   const reparse = useReparseDocument(memberId);
+  const updateDocument = useUpdateDocument(memberId);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   // 左右两栏各自持错误态：重试错误就近显示在左栏按钮行，删除错误显示在右栏 footer。
   // 共用一个 error 会让左栏的失败消息漂到右栏（或反之），定位不直观。
@@ -66,6 +68,16 @@ export function DocumentPreviewDialog({
     }
   }
 
+  async function handleUpdateMetadata(
+    field: "doc_date" | "institution",
+    newValue: string | null
+  ) {
+    await updateDocument.mutateAsync({
+      docId: document!.id,
+      input: { [field]: newValue },
+    });
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* 不在 Dialog 内再套一层 card：预览面板本身就是那张纸 */}
@@ -103,8 +115,18 @@ export function DocumentPreviewDialog({
             <div className="flex flex-col gap-4 p-6 md:min-h-0 md:flex-1 md:overflow-y-auto">
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
                 <Meta label="类型" value={docTypeLabel(detail?.doc_type ?? document.doc_type)} />
-                <Meta label="就诊日期" value={detail?.doc_date ?? document.doc_date ?? "—"} />
-                <Meta label="机构" value={detail?.institution ?? document.institution ?? "—"} />
+                <EditableMeta
+                  label="就诊日期"
+                  value={detail?.doc_date ?? document.doc_date}
+                  field="doc_date"
+                  onSave={handleUpdateMetadata}
+                />
+                <EditableMeta
+                  label="机构"
+                  value={detail?.institution ?? document.institution}
+                  field="institution"
+                  onSave={handleUpdateMetadata}
+                />
                 <Meta label="科室" value={detail?.department ?? document.department ?? "—"} />
                 <Meta label="就诊人" value={detail?.patient_name ?? "—"} />
               </dl>

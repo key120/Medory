@@ -315,3 +315,14 @@ export const batchDownloadRequestSchema = z.object({
   document_ids: z.array(z.string().min(1)).min(1).max(100),
 });
 export type BatchDownloadRequest = z.infer<typeof batchDownloadRequestSchema>;
+
+/** 文档元数据更新请求：手动修正 doc_date 和 institution */
+export const updateDocumentRequestSchema = z.object({
+  doc_date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式必须为 YYYY-MM-DD")
+    .nullable()
+    .optional(),
+  institution: z.string().max(255).nullable().optional(),
+});
+export type UpdateDocumentRequest = z.infer<typeof updateDocumentRequestSchema>;
