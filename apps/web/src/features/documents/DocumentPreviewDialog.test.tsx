@@ -379,4 +379,33 @@ describe("DocumentPreviewDialog", () => {
     await user.dblClick(instText);
     expect(screen.queryByDisplayValue("浙一医院")).toBeNull();
   });
+
+  // jsdom 不解析 Tailwind 的 class 语义，这里断言的是**类名本身**——它才是
+  // 「黑色字体 + 常显虚下横线」这两个需求的唯一事实来源（视觉已由 chrome-devtools
+  // 在真机核对：computed color = rgba(0,0,0,.87)、text-decoration-line = underline）。
+  it("就诊日期与机构用黑色字体 + 常显虚下横线表示可编辑", () => {
+    renderDialog();
+
+    for (const text of ["2026-03-14", "浙一医院"]) {
+      const span = screen.getByText(text);
+      expect(span.className).toContain("text-ink");
+      expect(span.className).toContain("underline");
+      // 常显 ⇒ 不能挂在 hover: 上
+      expect(span.className).not.toContain("hover:underline");
+    }
+  });
+
+  it("就诊日期只挂日历图标，机构只挂铅笔图标", () => {
+    renderDialog();
+
+    // 日期行的图标容器只有 Calendar 一个按钮
+    const dateIcons = screen.getByText("2026-03-14").parentElement!.querySelectorAll("button");
+    expect(dateIcons).toHaveLength(1);
+    expect(dateIcons[0].getAttribute("title")).toBe("编辑日期");
+
+    // 机构行的图标容器只有 Pencil 一个按钮
+    const instIcons = screen.getByText("浙一医院").parentElement!.querySelectorAll("button");
+    expect(instIcons).toHaveLength(1);
+    expect(instIcons[0].getAttribute("title")).toBe("编辑");
+  });
 });
