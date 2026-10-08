@@ -308,10 +308,9 @@ describe("DocumentPreviewDialog", () => {
     const instText = screen.getByText("浙一医院");
     await user.hover(instText);
 
-    // 点击编辑图标（机构的编辑图标）
-    const editButtons = screen.getAllByTitle("编辑");
-    // 机构的编辑图标应该是第二个（第一个是就诊日期的）
-    await user.click(editButtons[1]);
+    // 点击机构的编辑图标（Pencil）
+    const editButton = screen.getByTitle("编辑");
+    await user.click(editButton);
 
     const input = screen.getByDisplayValue("浙一医院") as HTMLInputElement;
     expect(input).toBeTruthy();
@@ -359,5 +358,25 @@ describe("DocumentPreviewDialog", () => {
     expect(updateMutate).not.toHaveBeenCalled();
     // 应该恢复显示原始值
     expect(screen.getByText("2026-03-14")).toBeTruthy();
+  });
+
+  it("解析中状态禁止编辑就诊日期和机构", async () => {
+    setDetail(detail({ parse_status: "processing" }));
+    renderDialog(summary({ parse_status: "processing" }));
+
+    const dateText = screen.getByText("2026-03-14");
+    const instText = screen.getByText("浙一医院");
+
+    // 悬浮时不显示图标
+    const user = userEvent.setup();
+    await user.hover(dateText);
+    await user.hover(instText);
+
+    // 双击不进入编辑
+    await user.dblClick(dateText);
+    expect(screen.queryByDisplayValue("2026-03-14")).toBeNull();
+
+    await user.dblClick(instText);
+    expect(screen.queryByDisplayValue("浙一医院")).toBeNull();
   });
 });

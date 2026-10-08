@@ -11,12 +11,11 @@ interface EditableMetaProps {
 }
 
 /**
- * 可编辑的 Meta 组件：查看态显示金色字体 + 悬浮图标，编辑态显示输入框
+ * 可编辑的 Meta 组件：查看态显示主题绿字体 + 悬浮图标，编辑态显示输入框
  */
 export function EditableMeta({ label, value, field, onSave, disabled }: EditableMetaProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState(value ?? "");
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -39,8 +38,6 @@ export function EditableMeta({ label, value, field, onSave, disabled }: Editable
   }, [value, isEditing]);
 
   async function handleSave() {
-    if (saving) return;
-
     const trimmed = editValue.trim();
 
     // 日期格式验证
@@ -59,15 +56,15 @@ export function EditableMeta({ label, value, field, onSave, disabled }: Editable
       return;
     }
 
-    setSaving(true);
+    // 立即退出编辑态，父组件 query 失效重取后显示新值
+    setIsEditing(false);
     setError(null);
+
+    // 异步保存（失败时 query 重取会回滚到旧值）
     try {
       await onSave(field, newValue);
-      setIsEditing(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "保存失败");
-    } finally {
-      setSaving(false);
+      console.error("保存失败:", err);
     }
   }
 
@@ -88,13 +85,13 @@ export function EditableMeta({ label, value, field, onSave, disabled }: Editable
   }
 
   function handleDoubleClick() {
-    if (disabled || saving) return;
+    if (disabled) return;
     setIsEditing(true);
   }
 
   function handleIconClick(event: { stopPropagation: () => void }) {
     event.stopPropagation();
-    if (disabled || saving) return;
+    if (disabled) return;
     setIsEditing(true);
   }
 
@@ -112,11 +109,9 @@ export function EditableMeta({ label, value, field, onSave, disabled }: Editable
               onChange={(e) => setEditValue(e.target.value)}
               onKeyDown={handleKeyDown}
               onBlur={handleSave}
-              disabled={saving}
               className={cn(
                 "h-8 w-full rounded-md border border-black/15 bg-white px-2 text-sm text-ink",
-                "focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent",
-                saving && "opacity-50"
+                "focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
               )}
             />
             {error && <p className="text-xs text-danger">{error}</p>}
@@ -126,7 +121,7 @@ export function EditableMeta({ label, value, field, onSave, disabled }: Editable
     );
   }
 
-  // 查看态：金色字体 + 悬浮图标
+  // 查看态：主题绿字体 + 悬浮图标
   return (
     <>
       <dt className="text-ink-soft">{label}</dt>
@@ -134,7 +129,7 @@ export function EditableMeta({ label, value, field, onSave, disabled }: Editable
         <span
           onDoubleClick={handleDoubleClick}
           className={cn(
-            "min-w-0 truncate text-amber-600",
+            "min-w-0 truncate text-accent",
             !disabled && "cursor-pointer hover:underline"
           )}
           title={disabled ? undefined : "双击编辑"}
@@ -153,14 +148,16 @@ export function EditableMeta({ label, value, field, onSave, disabled }: Editable
                 <Calendar className="h-3.5 w-3.5" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={handleIconClick}
-              className="rounded p-0.5 text-ink-soft hover:bg-black/5 hover:text-ink"
-              title="编辑"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-            </button>
+            {field === "institution" && (
+              <button
+                type="button"
+                onClick={handleIconClick}
+                className="rounded p-0.5 text-ink-soft hover:bg-black/5 hover:text-ink"
+                title="编辑"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         )}
       </dd>

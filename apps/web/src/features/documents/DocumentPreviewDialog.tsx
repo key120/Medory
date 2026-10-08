@@ -120,12 +120,14 @@ export function DocumentPreviewDialog({
                   value={detail?.doc_date ?? document.doc_date}
                   field="doc_date"
                   onSave={handleUpdateMetadata}
+                  disabled={status === "pending" || status === "processing" || status === "deleting"}
                 />
                 <EditableMeta
                   label="机构"
                   value={detail?.institution ?? document.institution}
                   field="institution"
                   onSave={handleUpdateMetadata}
+                  disabled={status === "pending" || status === "processing" || status === "deleting"}
                 />
                 <Meta label="科室" value={detail?.department ?? document.department ?? "—"} />
                 <Meta label="就诊人" value={detail?.patient_name ?? "—"} />
