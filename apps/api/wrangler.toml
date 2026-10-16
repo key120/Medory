@@ -78,10 +78,13 @@ VISION_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 EMBED_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 # AI Gateway 路由 id（embed 调用读 env.AI_GATEWAY_ID）
 AI_GATEWAY_ID = "medory"
-CHAT_MODEL = "deepseek-v4-flash-0731"
+CHAT_MODEL = "deepseek-v4-flash"
 # 2026-09-07～09-24：chat 模型连续试换中——deepseek-v4-flash（原基线，线上可用）→
 # claude-haiku-4-5-20251001-thinking（线上验证可用）→ gemini-3.8-flash（已部署但未测）→
-# 现为 deepseek-v4-flash-0731（线上长期可用，2026-09-21 及以前一直产出带引用的回答）。
+# deepseek-v4-flash-0731（线上长期可用，2026-09-21 及以前一直产出带引用的回答）。
+# 2026-10-15：用户指定改回不带日期后缀的 deepseek-v4-flash（即上面那个「原基线」）。两者同族、
+# 都属纯文本 DeepSeek 系，代码侧无需改动；但「上游是否仍认这个名」「是否仍遵从 system prompt」
+# 仍只能线上实测（见下面 v4.1-flash 那条的慢性失败教训），部署后必须在有档案的成员上问一句。
 # 2026-09-24 试换 deepseek-v4.1-flash 失败并已回退：该名 uiuihao 认（能流式返回、不快失败），
 # 但**模型完全无视注入的 system prompt / 【资料片段】**，把有档案的成员当成「没有附件的空对话」
 # 作答（零 citations，回复「我没收到文件、请粘贴文本」）。证据：messages.model 列显示同一成员
