@@ -3,6 +3,15 @@ main = "src/index.ts"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
 
+# 自定义域名（custom domain）：medory.dpdns.org 的 NS 已委派到 Cloudflare
+# （craig/ursula.ns.cloudflare.com），zone 在同一账号下，故可走 custom_domain 而非普通 route。
+# 由 Cloudflare 自动创建 DNS 记录并签发 Advanced Certificate（覆盖多级子域），无需手动配证书。
+# 注意：custom_domain 的 pattern 不能再带 zone_name/zone_id，二者互斥。
+# 精确匹配——不带 /* 也覆盖全部路径；worker 的默认 workers.dev 子域名仍可访问，属预期。
+routes = [
+  { pattern = "medory.dpdns.org", custom_domain = true }
+]
+
 # Workers Logs：持久化 console.* 输出，可在 Cloudflare 面板 Observability 查询。
 # Queue consumer 的 medory-parse diagnostic 稳定错误码依赖它读取（wrangler tail 不稳时的兜底）。
 [observability]
