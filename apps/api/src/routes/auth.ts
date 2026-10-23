@@ -6,10 +6,14 @@ import { hashPassword, verifyPassword } from "../lib/password";
 import { signSession } from "../lib/jwt";
 import { setSessionCookie, clearSessionCookie } from "../lib/cookies";
 import { requireAuth } from "../middleware/require-auth";
+import { enforceRateLimit } from "../services/rate-limit";
 
 export const auth = new Hono<AppEnv>();
 
 auth.post("/register", async (c) => {
+  const limited = await enforceRateLimit(c, "register");
+  if (limited) return limited;
+
   const parsed = registerSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: "VALIDATION", details: parsed.error.flatten() }, 400);
 
@@ -33,6 +37,9 @@ auth.post("/register", async (c) => {
 });
 
 auth.post("/login", async (c) => {
+  const limited = await enforceRateLimit(c, "login");
+  if (limited) return limited;
+
   const parsed = loginSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: "VALIDATION" }, 400);
 

@@ -2,6 +2,11 @@ import type { UserPublic } from "@medory/shared";
 import type { VectorIndex } from "./services/vector-index";
 import type { LLMProvider } from "./services/llm/types";
 
+/** Cloudflare Rate Limiting binding（miniflare 3 / workers-types 平台类型）。 */
+export interface RateLimit {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
 /** Queue 消息契约：只带服务端已验证过的可信 id。 */
 export interface ParseMessage {
   document_id: string;
@@ -64,6 +69,14 @@ export interface Env {
    * 绑定覆盖同一手法。绝不读取 body/query 之类的不可信来源构造依赖。
    */
   CHAT_ROUTE_DEPS?: ChatRouteDeps;
+
+  /**
+   * Rate Limiting binding（生产 wrangler.toml 配 [[ratelimits]]）。
+   * 可选：测试环境默认不配 → 限流 fail-open（不拦测试请求）；
+   * 要测限流分支就 Object.assign 注入 fake，与 CHAT_ROUTE_DEPS 同模式。
+   * 绝不对不存在的 limiter 抛错——宁可放行也不让未配 binding 拖垮生产启动。
+   */
+  RATE_LIMITER?: RateLimit;
 }
 
 /** Hono context 变量：由中间件写入，下游只读取。 */

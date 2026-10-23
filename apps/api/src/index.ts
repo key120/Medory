@@ -9,10 +9,15 @@ import { conversations } from "./routes/conversations";
 import { chat } from "./routes/chat";
 import { search } from "./routes/search";
 import { requireAuth } from "./middleware/require-auth";
+import { securityHeaders } from "./middleware/security-headers";
 import { handleParseQueue } from "./queue";
 
 // 具名导出，供测试直接 app.request(...)；默认导出是 { fetch, queue } 的 Worker handler。
 export const app = new Hono<AppEnv>();
+
+// 全局安全响应头：先于所有路由注册，对每个已生成响应补安全头 + 默认 no-store。
+// await next() 之后补头 ⇒ 路由自身显式设的缓存头（缩略图 private）不被覆盖。
+app.use("*", securityHeaders());
 
 // 所有 API 挂在 /api 前缀下（同域部署，前端以 /api/* 调用）
 app.route("/api/health", health);
@@ -45,6 +50,13 @@ app.route("/api/members/:memberId/conversations", conversations);
 app.use("/api/search", requireAuth);
 app.use("/api/search/*", requireAuth);
 app.route("/api/search", search);
+
+// 统一 404：未知 /api 路径返回 JSON `{ error: "NOT_FOUND" }` 而非 Hono 默认纯文本，
+// 对 agent/skill 封装（docs/medory-agent-api.md）友好——避免 HTTP 200 的 SPA HTML 吞掉
+// 无尾斜杠的 /api，也避免纯文本 404 被客户端误当成功体。
+app.notFound((c) => {
+  return c.json({ error: "NOT_FOUND" }, 404);
+});
 
 // 同一个 Worker 既是 HTTP 入口也是 Queue consumer。app.fetch 本身即合法 handler，
 // 不要 .bind(app)（Hono 官方组合示例即 fetch: app.fetch）。route/use 全部装配完毕后再建对象。

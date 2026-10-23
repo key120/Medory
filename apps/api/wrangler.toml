@@ -65,6 +65,18 @@ dead_letter_queue = "medory-parse-dlq"
 binding = "AI"
 remote = true
 
+# 应用层限流（2026-10-23）：Rate Limiting binding。auth 的 login/register 与 chat 的
+# /messages 入口经 enforceRateLimit 调用（按 cf-connecting-ip 计数）。
+# namespace_id 必须是账号内唯一的正整数；period 只支持 10 或 60 秒。
+# 计数按 Cloudflare POP 维度，不跨数据中心聚合——free/pro 计划的既有约束。
+# simple.limit 是每 POP 每 period 的配额；真机日用远低于此，拦的是撞库与烧模型额度。
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "95401"
+  [ratelimits.simple]
+  limit = 20
+  period = 10
+
 [vars]
 # 运行环境：SSE 的 once=1 单次快照仅在 "test" 生效，生产必须是 production
 ENVIRONMENT = "production"
@@ -78,13 +90,15 @@ VISION_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 EMBED_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 # AI Gateway 路由 id（embed 调用读 env.AI_GATEWAY_ID）
 AI_GATEWAY_ID = "medory"
-CHAT_MODEL = "deepseek-v4-flash"
+# 2026-10-23：用户指定换为 gpt-5.6-luna。换名当天已直连验证：认名（非流式 200、流式 SSE
+# 正常分帧）、遵从 system prompt（JSON 探针按指令输出）、错误 key 会被上游以 Invalid token
+# 拒绝。**慢性失败教训仍适用**（见下面 v4.1-flash 那条）：部署后必须在有档案的成员上问一句，
+# 以「带引用的回答」为判据，别只看请求 200。
+CHAT_MODEL = "gpt-5.6-luna"
 # 2026-09-07～09-24：chat 模型连续试换中——deepseek-v4-flash（原基线，线上可用）→
 # claude-haiku-4-5-20251001-thinking（线上验证可用）→ gemini-3.8-flash（已部署但未测）→
-# deepseek-v4-flash-0731（线上长期可用，2026-09-21 及以前一直产出带引用的回答）。
-# 2026-10-15：用户指定改回不带日期后缀的 deepseek-v4-flash（即上面那个「原基线」）。两者同族、
-# 都属纯文本 DeepSeek 系，代码侧无需改动；但「上游是否仍认这个名」「是否仍遵从 system prompt」
-# 仍只能线上实测（见下面 v4.1-flash 那条的慢性失败教训），部署后必须在有档案的成员上问一句。
+# deepseek-v4-flash-0731（线上长期可用，2026-09-21 及以前一直产出带引用的回答）→
+# deepseek-v4-flash（2026-10-15 用户指定改回，即上面那个「原基线」）。
 # 2026-09-24 试换 deepseek-v4.1-flash 失败并已回退：该名 uiuihao 认（能流式返回、不快失败），
 # 但**模型完全无视注入的 system prompt / 【资料片段】**，把有档案的成员当成「没有附件的空对话」
 # 作答（零 citations，回复「我没收到文件、请粘贴文本」）。证据：messages.model 列显示同一成员
@@ -98,10 +112,11 @@ CHAT_MODEL = "deepseek-v4-flash"
 # vision 必须是多模态模型：deepseek-v4-flash 是纯文本模型，传 image_url 时它回
 # "未提供图片"（甚至上游 400）。gemini-2.5-flash 实测 1.9s 正确读图且支持
 # response_format:json_object（vision() 硬编码该约束）。改这里前先用真图验证候选模型能读图。
-# 2026-09-09：由 gemini-2.5-flash 换为同族的 gemini-2.5-flash-lite（用户指定，更轻更省）——
-# 待线上真图实测确认能读图；uiuihao 是否支持该名只能线上验证，不认名会数秒内快失败，
-# 届时改回 gemini-2.5-flash 即可。
-VISION_MODEL = "gemini-2.5-flash-lite"
+# 2026-09-09：由 gemini-2.5-flash 换为同族的 gemini-2.5-flash-lite（用户指定，更轻更省）。
+# 2026-10-23：用户指定换为 gemini-3.5-flash-lite。换名当天已用真图直连验证：正确读出图中
+# 数值（6.1 / mmol/L / 参考区间 / 日期）且遵从 response_format:json_object。
+# gemini-2.5-flash-lite 此前的线上实测结论：可用。
+VISION_MODEL = "gemini-3.5-flash-lite"
 EMBED_MODEL = "text-embedding-3-small"
 R2_ACCOUNT_ID = "6d91883f86c7acfaabcb1890b73e3d8d"
 R2_BUCKET_NAME = "medory-files"

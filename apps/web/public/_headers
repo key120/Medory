@@ -1,0 +1,18 @@
+# Workers Static Assets 响应头（2026-10-23）。
+# 只作用于静态资源响应，不作用于 /api/*（那些走 run_worker_first 进 Worker，由
+# src/middleware/security-headers.ts 中间件补头）。多规则匹配时继承所有命中的头。
+#
+# /* 全站安全头：SPA shell、JS/CSS、缩略图等所有静态资源。
+# CSP 与 API 中间件保持同一套（self + R2 直传域）——前端资源实际只从这两个域加载。
+
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
+  Content-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://6d91883f86c7acfaabcb1890b73e3d8d.r2.cloudflarestorage.com; media-src 'self' blob: https://6d91883f86c7acfaabcb1890b73e3d8d.r2.cloudflarestorage.com; frame-src 'self' https://6d91883f86c7acfaabcb1890b73e3d8d.r2.cloudflarestorage.com; connect-src 'self' https://6d91883f86c7acfaabcb1890b73e3d8d.r2.cloudflarestorage.com; worker-src 'self' blob:; object-src 'none'
+
+# /assets/* 已带 content hash：可 immutable 长缓存（浏览器不再每次 304 往返）。
+# 继承 /* 的安全头；这里只额外叠加缓存头。index.html 不在此列，保持 must-revalidate。
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

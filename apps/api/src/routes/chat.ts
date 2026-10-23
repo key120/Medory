@@ -12,6 +12,7 @@ import { parseCitationMarkers } from "../services/citations";
 import { createLLMProvider } from "../services/llm/config";
 import type { VectorIndex } from "../services/vector-index";
 import { collectSessionChunkIds, loadHistoricalSources } from "../services/source-memory";
+import { enforceRateLimit } from "../services/rate-limit";
 
 // 消息 SSE 路由与问答编排（任务 7）：user 行原子写入 → 三层检索 → 流式 LLM →
 // 引用白名单解析 → assistant 原子落库，全程只发共享 ChatStreamEvent 帧。
@@ -403,6 +404,11 @@ export async function runChatTurn(deps: ChatRouteDeps, args: ChatTurnArgs, sink:
 // 二段通配，互不遮蔽仍保持同一注册纪律）。守卫链：requireAuth（挂载前缀已覆盖）→
 // requireMemberAccess → requireConversationAccess，随后才进入流式编排。
 chat.post("/:conversationId/messages", requireMemberAccess, requireConversationAccess, async (c) => {
+  // 限流：放在守卫之后（已验证归属）但在 body 校验/检索/模型调用之前——
+  // 被限流的请求不做任何费事的解析与模型调用（烧额度的主入口）。
+  const limited = await enforceRateLimit(c, "message");
+  if (limited) return limited;
+
   // 只校验 { content }；body 缺失/畸形与非对象 payload 同样落入 VALIDATION。
   // sendMessageSchema 默认 strip 未知键：body/query 里的 member_id 等伪造字段天然无效。
   const parsed = sendMessageSchema.safeParse(await c.req.json().catch(() => null));
