@@ -22,7 +22,13 @@ export function useLogin() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (input: LoginInput) => api.post<MeResponse>("/api/auth/login", input),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["me"] }),
+    onSuccess: (me) => {
+      // 登录即身份切换的安全边界：会话可能从 A（过期/他页登出）直接换到 B，绝不能让
+      // B 看到 A 的健康数据缓存。七族 removeQueries 会销毁并取消旧查询——晚到的 A
+      // 响应不能重新填回缓存；me 直接写登录响应的真值，RequireAuthRoute 不空转一拍。
+      clearAuthenticatedQueries(qc);
+      qc.setQueryData(["me"], me);
+    },
   });
 }
 
