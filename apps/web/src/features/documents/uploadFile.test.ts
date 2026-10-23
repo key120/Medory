@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_FILE_BYTES } from "@medory/shared";
+import { MAX_FILE_BYTES, sha256HexToChecksumBase64 } from "@medory/shared";
 
 // heic2any 是浏览器专用库（依赖 canvas），jsdom 下不可真跑：mock 掉，只验证「先转码再算 hash」的次序。
 const heic2anyMock = vi.hoisted(() => vi.fn());
@@ -94,7 +94,7 @@ function stubFetch(responses: Array<{ status?: number; body: unknown }>) {
 }
 
 describe("uploadFile", () => {
-  it("走完 presign → PUT → complete，PUT 的 Content-Type 与签名一致", async () => {
+  it("走完 presign → PUT → complete，PUT 的 Content-Type 与校验头与签名一致", async () => {
     const calls = stubFetch([
       { status: 201, body: { document_id: "doc-1", upload_url: "https://r2.example/put?sig=1", duplicate: false, duplicate_parse_status: null } },
       { status: 202, body: { document_id: "doc-1", parse_status: "processing" } },
@@ -111,14 +111,18 @@ describe("uploadFile", () => {
     expect(xhrCalls).toHaveLength(1);
     expect(xhrCalls[0].method).toBe("PUT");
     expect(xhrCalls[0].url).toBe("https://r2.example/put?sig=1");
-    // 签名只覆盖 Content-Type，必须与 presign 提交的 mime 完全一致
+    // 签名只覆盖 Content-Type 与校验头：mime 必须与 presign 提交的一致……
     expect(xhrCalls[0].headers["Content-Type"]).toBe("image/jpeg");
+    // ……校验头的值必须是 presign 提交的那份 sha256 的 Base64（内容被绑进签名）
+    const declaredSha = (calls[0].body as { sha256: string }).sha256;
+    expect(declaredSha).toMatch(/^[0-9a-f]{64}$/);
+    expect(xhrCalls[0].headers["x-amz-checksum-sha256"]).toBe(sha256HexToChecksumBase64(declaredSha));
     expect(phases[0]).toBe("preparing:0");
     expect(phases.at(-1)).toBe("queued:100");
     expect(phases).toContain("uploading:50");
   });
 
-  it("HEIC 先转 JPEG，再基于转码后的 Blob 算 size/hash", async () => {
+  it("HEIC 先转 JPEG，再基于转码后的 Blob 算 size/hash，校验头跟着转码后的字节", async () => {
     const convertedBlob = new Blob(["转码后的 JPEG 字节，长度不同"], { type: "image/jpeg" });
     heic2anyMock.mockResolvedValue(convertedBlob);
     const calls = stubFetch([
@@ -136,6 +140,9 @@ describe("uploadFile", () => {
     // 上传的字节也必须是转码后的那份，否则服务端重算 hash 必不一致
     expect((xhrCalls[0].body as File).type).toBe("image/jpeg");
     expect((xhrCalls[0].body as File).size).toBe(convertedBlob.size);
+    // 校验头与转码后字节的哈希一致（与 presign 声明同源）
+    const declaredSha = (calls[0].body as { sha256: string }).sha256;
+    expect(xhrCalls[0].headers["x-amz-checksum-sha256"]).toBe(sha256HexToChecksumBase64(declaredSha));
   });
 
   it("duplicate 命中时不发 XHR，直接返回既有文档", async () => {

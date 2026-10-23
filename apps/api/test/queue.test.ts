@@ -2,6 +2,7 @@ import { env, applyD1Migrations, createExecutionContext, createMessageBatch, get
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { FakeLLMProvider, createFakeVectorIndex } from "./fakes";
 import { handleParseBatch, processDocument, type QueueDeps } from "../src/queue";
+import { computeSha256Hex } from "../src/services/storage";
 import type { ParseMessage } from "../src/types";
 import type { VectorIndex } from "../src/services/vector-index";
 
@@ -29,16 +30,21 @@ const MEMBER = "member-1";
 const DOC = "doc-1";
 
 // 落 user→member→document(processing) 链并把内容写入 R2；返回 r2_key。
+// sha256 默认按真实字节计算（consumer 会校验对象内容与声明哈希一致）。
 async function seedProcessing(options: {
   mime?: string;
   bytes?: Uint8Array;
   generation?: number;
+  sha256?: string;
+  sizeBytes?: number;
 } = {}): Promise<string> {
   const mime = options.mime ?? "image/jpeg";
   const bytes = options.bytes ?? new TextEncoder().encode("图片字节");
   const generation = options.generation ?? 1;
   const ext = mime === "application/pdf" ? "pdf" : "jpg";
   const r2Key = `users/${USER}/members/${MEMBER}/${DOC}.${ext}`;
+  const sha256 =
+    options.sha256 ?? (await computeSha256Hex(bytes.buffer.slice(0, bytes.byteLength) as ArrayBuffer));
 
   await env.DB.prepare("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)")
     .bind(USER, "u@example.com", Date.now())
@@ -52,7 +58,7 @@ async function seedProcessing(options: {
        parse_status, parse_attempts, parse_generation, parse_claimed, deletion_requested, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'processing', 0, ?, 0, 0, ?)`
   )
-    .bind(DOC, MEMBER, USER, r2Key, "报告." + ext, mime, bytes.byteLength, "f".repeat(64), generation, Date.now())
+    .bind(DOC, MEMBER, USER, r2Key, "报告." + ext, mime, options.sizeBytes ?? bytes.byteLength, sha256, generation, Date.now())
     .run();
   await env.BUCKET.put(r2Key, bytes);
   return r2Key;
@@ -383,5 +389,49 @@ describe("handleParseBatch / processDocument", () => {
     await expect(processDocument(deps, current)).rejects.toMatchObject({ code: "STALE_QUEUE_MESSAGE" });
     // 本次已写入的向量必须被补偿删除，绝不留孤儿
     expect([...index.vectors.keys()].filter((id) => id.startsWith("doc-1:"))).toEqual([]);
+  });
+
+  // ---- 消费端内容校验（P1 修复）：complete 校验后对象仍可能被有效期内 URL 覆盖 ----
+  it("对象被替换为相同大小、不同内容：解析前拒绝（R2_HASH_MISMATCH），不调模型不索引", async () => {
+    // 声明哈希按原始字节落库；R2 里的对象被换成同大小的篡改内容（模拟覆盖攻击的残留）
+    const original = new TextEncoder().encode("原始图片字节!!");
+    const tampered = new TextEncoder().encode("篡改图片字节!!");
+    await seedProcessing({ bytes: original });
+    await env.BUCKET.put(`users/${USER}/members/${MEMBER}/${DOC}.jpg`, tampered);
+    const provider = new FakeLLMProvider();
+    const index: VectorIndex & { vectors: Map<string, unknown> } = createFakeVectorIndex();
+    const deps = createDeps({ provider, index });
+
+    await expect(processDocument(deps, message(DOC, 1).body)).rejects.toMatchObject({
+      code: "R2_HASH_MISMATCH",
+    });
+    expect(provider.visionCalls).toHaveLength(0); // 任何模型调用之前失败
+    expect([...index.vectors.keys()]).toEqual([]); // 未索引
+  });
+
+  it("对象被替换为超大内容：读 body 前按 size 拒绝（R2_SIZE_MISMATCH），不缓冲不调模型", async () => {
+    const original = new TextEncoder().encode("原始图片字节!!");
+    await seedProcessing({ bytes: original });
+    const huge = new Uint8Array(11 * 1024 * 1024); // 11MB > MAX_FILE_BYTES(10MB)
+    await env.BUCKET.put(`users/${USER}/members/${MEMBER}/${DOC}.jpg`, huge);
+    const provider = new FakeLLMProvider();
+    const deps = createDeps({ provider });
+
+    await expect(processDocument(deps, message(DOC, 1).body)).rejects.toMatchObject({
+      code: "R2_SIZE_MISMATCH",
+    });
+    expect(provider.visionCalls).toHaveLength(0);
+  });
+
+  it("对象大小与声明一致且哈希匹配：正常解析（校验不误伤正常链路）", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(validEnvelope);
+    const deps = createDeps({ provider });
+
+    await processDocument(deps, message(DOC, 1).body);
+
+    expect(provider.visionCalls).toHaveLength(1);
+    expect((await statusOf(DOC))?.parse_status).toBe("done");
   });
 });

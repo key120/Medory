@@ -14,6 +14,7 @@ import {
   batchDownloadRequestSchema,
   normalizeDocType,
   presignRequestSchema,
+  sha256HexToChecksumBase64,
   updateDocumentRequestSchema,
 } from "@medory/shared";
 import {
@@ -61,16 +62,19 @@ type DuplicateRow = {
   parse_status: ParseStatus;
   parse_error: string | null;
   r2_key: string;
+  sha256: string;
   size_bytes: number;
   mime_type: string;
   file_name: string;
 };
 
-function findBySha(c: Context<AppEnv>, memberId: string, sha256: string) {
+function findBySha(c: Context<AppEnv>, memberId: string, userId: string, sha256: string) {
+  // user_id 谓词与恢复 UPDATE 的三重作用域同源：脏数据可能让 member_id 命中、
+  // user_id 指向他人（手工迁移/历史 bug 的形态），绝不把他人行当自己的可恢复上传。
   return c.env.DB.prepare(
-    "SELECT id, parse_status, parse_error, r2_key, size_bytes, mime_type, file_name FROM documents WHERE member_id = ? AND sha256 = ?"
+    "SELECT id, parse_status, parse_error, r2_key, sha256, size_bytes, mime_type, file_name FROM documents WHERE member_id = ? AND user_id = ? AND sha256 = ?"
   )
-    .bind(memberId, sha256)
+    .bind(memberId, userId, sha256)
     .first<DuplicateRow>();
 }
 
@@ -113,12 +117,30 @@ async function respondForDuplicate(
     duplicate.parse_status === "pending" ||
     (duplicate.parse_status === "failed" && (duplicate.parse_error?.startsWith("UPLOAD_") ?? false));
   if (uploadRecoverable) {
-    await c.env.DB.prepare(
-      "UPDATE documents SET parse_status='pending', parse_error=NULL WHERE id=? AND member_id=? AND user_id=?"
+    // 状态 CAS + 归属复核缺一不可：
+    // 1) 只把仍是 pending / UPLOAD_ failed 的行重置回 pending——查找与更新之间行可能被
+    //    并发 complete 推进到 processing（P2 竞态的兜底，此处先挡状态回退）；
+    // 2) r2_key 必须与可信身份派生路径一致——错位行（key 属于他人前缀）绝不重新签名，
+    //    否则签出的 PUT URL 允许覆盖他人对象；
+    // 3) meta.changes === 0 一律 fail closed（404），绝不只凭读取快照继续签名。
+    if (duplicate.r2_key !== buildR2Key(userId, memberId, duplicate.id, duplicate.mime_type)) {
+      return c.json({ error: "NOT_FOUND" }, 404);
+    }
+    const recovered = await c.env.DB.prepare(
+      `UPDATE documents SET parse_status='pending', parse_error=NULL
+       WHERE id=? AND member_id=? AND user_id=? AND deletion_requested=0
+         AND (parse_status='pending' OR (parse_status='failed' AND parse_error LIKE 'UPLOAD_%'))`
     )
       .bind(duplicate.id, memberId, userId)
       .run();
-    const retryUrl = await presignPut(c.env, duplicate.r2_key, duplicate.mime_type);
+    if (recovered.meta.changes !== 1) return c.json({ error: "NOT_FOUND" }, 404);
+    // 恢复签名同样绑定声明的 sha256：重试上传的仍是当初那份字节（同 sha 才会命中此行）。
+    const retryUrl = await presignPut(
+      c.env,
+      duplicate.r2_key,
+      duplicate.mime_type,
+      sha256HexToChecksumBase64(duplicate.sha256)
+    );
     const thumbUrl = await thumbUploadUrlFor(c, userId, memberId, duplicate.id, duplicate.mime_type);
     return c.json(
       {
@@ -153,12 +175,18 @@ documents.post("/presign", requireMemberAccess, async (c) => {
   const userId = c.get("userId");
   const input = parsed.data;
 
-  const duplicate = await findBySha(c, memberId, input.sha256);
+  const duplicate = await findBySha(c, memberId, userId, input.sha256);
   if (duplicate) return respondForDuplicate(c, memberId, userId, duplicate);
 
   const documentId = crypto.randomUUID();
   const key = buildR2Key(userId, memberId, documentId, input.mime_type);
-  const uploadUrl = await presignPut(c.env, key, input.mime_type);
+  // 原件签名绑定声明 sha256：URL 有效期内只能提交这份字节，校验通过后不可被覆盖。
+  const uploadUrl = await presignPut(
+    c.env,
+    key,
+    input.mime_type,
+    sha256HexToChecksumBase64(input.sha256)
+  );
   const thumbUrl = await thumbUploadUrlFor(c, userId, memberId, documentId, input.mime_type);
   try {
     await c.env.DB.prepare(
@@ -183,9 +211,11 @@ documents.post("/presign", requireMemberAccess, async (c) => {
     // 并发下另一个请求已抢先插入同 (member_id, sha256)。重查既有行并复用，
     // 绝不产生第二行，也绝不把唯一约束冲突暴露为 500。
     if (isUniqueConstraintError(error)) {
-      const existing = await findBySha(c, memberId, input.sha256);
+      const existing = await findBySha(c, memberId, userId, input.sha256);
       if (existing) return respondForDuplicate(c, memberId, userId, existing);
-      return c.json({ error: "CONFLICT" }, 409);
+      // 冲突但查不到本人行：槽位被归属错位的脏行占着（member_id 命中、user_id 他人），
+      // 或抢先插入的行已被并发删除。统一 404——既不泄露他人行存在，也不暴露唯一索引细节。
+      return c.json({ error: "NOT_FOUND" }, 404);
     }
     throw error;
   }
@@ -242,7 +272,10 @@ documents.post("/:docId/complete", requireMemberAccess, requireDocumentAccess, a
 
   // 仅在对象存在且大小相符时才读 body 重算 sha256；arrayBuffer() 完整消费流，保持隔离存储回收干净。
   const object = await c.env.BUCKET.get(row.r2_key);
-  if (!object) {
+  if (!object || object.size !== row.size_bytes) {
+    // get() 拿到的对象也复核大小：head 与 get 之间对象可能被有效期内 URL 覆盖成另一份
+    //（大小不同）。此时取消流不读 body（防超大对象缓冲），按同一稳定码拒绝。
+    if (object) object.body.cancel().catch(() => undefined);
     await c.env.DB.prepare(
       "UPDATE documents SET parse_status = 'failed', parse_error = ? WHERE id = ? AND member_id = ? AND user_id = ?"
     )

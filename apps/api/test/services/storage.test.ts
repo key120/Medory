@@ -95,6 +95,25 @@ describe("presignPut", () => {
     expect(signedHeaders).toContain("host");
   });
 
+  // ---- 原件内容校验绑定（P1 修复）：checksum 头必须进签名，值变签名必须变 ----
+  it("原件签名纳入 x-amz-checksum-sha256；校验值不同则签名不同（内容被绑进签名）", async () => {
+    const checksum = "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="; // SHA-256("abc")
+    const raw = await presignPut(env, "users/u1/members/m1/d1.jpg", "image/jpeg", checksum);
+    const url = new URL(raw);
+
+    expect(url.searchParams.get("X-Amz-SignedHeaders")).toContain("x-amz-checksum-sha256");
+    // 同 key + 不同 checksum ⇒ 签名必须不同：否则内容没进签名，覆盖防护失效
+    const other = new URL(
+      await presignPut(env, "users/u1/members/m1/d1.jpg", "image/jpeg", "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=")
+    );
+    expect(url.searchParams.get("X-Amz-Signature")).not.toBe(other.searchParams.get("X-Amz-Signature"));
+  });
+
+  it("不传 checksum（缩略图等无内容绑定的旁路）时不签 checksum 头", async () => {
+    const raw = await presignPut(env, "users/u1/members/m1/d1.thumb.webp", "image/webp");
+    expect(new URL(raw).searchParams.get("X-Amz-SignedHeaders") ?? "").not.toContain("checksum");
+  });
+
   it("不同 key 产生不同签名（签名确实绑定了对象路径）", async () => {
     const a = new URL(await presignPut(env, "users/u1/members/mA/d1.jpg", "image/jpeg"));
     const b = new URL(await presignPut(env, "users/u1/members/mB/d1.jpg", "image/jpeg"));

@@ -1,13 +1,24 @@
 import type { Env, ParseMessage } from "./types";
 import type { LLMProvider } from "./services/llm/types";
 import type { VectorIndex } from "./services/vector-index";
+import { MAX_FILE_BYTES } from "@medory/shared";
 import { createLLMProvider } from "./services/llm/config";
+import { computeSha256Hex } from "./services/storage";
 import { extractPdfText } from "./services/pdf";
 import { ParseError, parseDocument, type ParseInput, type ParseStage } from "./services/parser";
 import { indexParsedDocument } from "./services/indexer";
 
 const VECTOR_MUTATION_BATCH = 1000;
 const MAX_ATTEMPTS = 3;
+
+// consumer 一次读取的文档行（三重 id 校验 + 成员名 + 声明大小/哈希）。
+interface DocRow {
+  r2_key: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  member_name: string;
+}
 
 export interface QueueDiagnostic {
   document_id: string;
@@ -28,13 +39,6 @@ export interface QueueDeps {
   logger?: (entry: QueueDiagnostic) => void;
   /** 测试注入点：在 indexer 完成、finalize CAS 之前触发，用于驱动删除竞态补偿路径。 */
   onBeforeFinalize?: () => Promise<void>;
-}
-
-// consumer 一次读取的文档行（三重 id 校验 + 成员名）。
-interface DocRow {
-  r2_key: string;
-  mime_type: string;
-  member_name: string;
 }
 
 function idsForDocument(documentId: string, chunkCount: number): string[] {
@@ -92,10 +96,11 @@ export async function processDocument(deps: QueueDeps, message: ParseMessage): P
     await classifyClaimFailure(db, message);
   }
 
-  // 2) 三重 id 载入 + 成员名。查不到即跨成员/竞态，fail closed（不降级成只按 doc id 查）。
+  // 2) 三重 id 载入 + 成员名 + 声明的大小与哈希。查不到即跨成员/竞态，fail closed
+  //    （不降级成只按 doc id 查）。
   const doc = await db
     .prepare(
-      `SELECT d.r2_key AS r2_key, d.mime_type AS mime_type, m.name AS member_name
+      `SELECT d.r2_key AS r2_key, d.mime_type AS mime_type, d.size_bytes AS size_bytes, d.sha256 AS sha256, m.name AS member_name
        FROM documents d JOIN members m ON m.id = d.member_id
        WHERE d.id = ? AND d.member_id = ? AND d.user_id = ? AND m.user_id = ?`
     )
@@ -103,10 +108,22 @@ export async function processDocument(deps: QueueDeps, message: ParseMessage): P
     .first<DocRow>();
   if (!doc) throw new ParseError("CROSS_MEMBER_MESSAGE", "文档归属校验失败");
 
-  // 3) 取 R2 原件。
+  // 3) 取 R2 原件。**读 body 前先按元数据校验**（P1 修复：complete 校验通过后，
+  //    对象仍可能被有效期内的同一 presigned PUT 覆盖——签名校验头挡新上传，但已签出
+  //    的旧 URL 无法追溯撤销）。大小超限（10MB 门禁）或与声明不符，在缓冲任何字节、
+  //    调任何模型之前拒绝；随后读体重算 sha256 双重核对。无 body 的 head() 不吃隔离
+  //    存储的流回收问题。
   const object = await bucket.get(doc.r2_key);
   if (!object) throw new ParseError("R2_OBJECT_MISSING", "原件对象缺失");
+  if (object.size > MAX_FILE_BYTES || object.size !== doc.size_bytes) {
+    object.body.cancel().catch(() => undefined); // 释放流，不留悬空读
+    throw new ParseError("R2_SIZE_MISMATCH", "对象大小与声明不符或超上限");
+  }
   const bytes = await object.arrayBuffer();
+  const actualSha = await computeSha256Hex(bytes);
+  if (actualSha !== doc.sha256) {
+    throw new ParseError("R2_HASH_MISMATCH", "对象内容与声明哈希不符");
+  }
 
   // 4) 解析：图片直接 vision；PDF 抽文本层，不足则 parseDocument 抛 SCANNED_PDF_UNSUPPORTED。
   const input: ParseInput = { bytes, mimeType: doc.mime_type };

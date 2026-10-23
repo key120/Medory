@@ -1,4 +1,5 @@
 import { AwsClient } from "aws4fetch";
+import { ORIGINAL_CHECKSUM_HEADER } from "@medory/shared";
 import type { Env } from "../types";
 
 /**
@@ -58,24 +59,34 @@ function r2Client(env: Env): AwsClient {
 /**
  * 为浏览器直传签发 presigned PUT URL（规格 4.1 步骤 2）。
  *
- * 两个必须记住的坑：
+ * 三个必须记住的坑：
  * 1) `allHeaders: true` 是把 content-type 纳入签名的前提。aws4fetch 默认把
  *    content-type 当作 UNSIGNABLE_HEADER 丢掉，导致 R2 完全不校验上传类型
  *    （Cloudflare 官方示例在这点上是错的）。
  * 2) X-Amz-Expires 必须显式设置，否则默认 24 小时。
+ * 3) 原件必须把内容也绑进签名（P1 修复）：checksumBase64 存在时随请求头传入
+ *    x-amz-checksum-sha256（R2 支持），R2 在写入时核对内容摘要，不符拒绝 ⇒
+ *    同一 URL 有效期内只能提交同一份字节，complete 校验通过后无法覆盖原件。
+ *    缩略图是可再生的展示旁路，不传 checksum（调用方保证）。
  */
 export async function presignPut(
   env: Env,
   key: string,
-  contentType: string
+  contentType: string,
+  checksumBase64?: string
 ): Promise<string> {
   const url = new URL(
     `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${env.R2_BUCKET_NAME}/${key}`
   );
   url.searchParams.set("X-Amz-Expires", String(PRESIGN_EXPIRES_SECONDS));
 
+  const headers: Record<string, string> = { "Content-Type": contentType };
+  if (checksumBase64 !== undefined) {
+    headers[ORIGINAL_CHECKSUM_HEADER] = checksumBase64;
+  }
+
   const signed = await r2Client(env).sign(
-    new Request(url, { method: "PUT", headers: { "Content-Type": contentType } }),
+    new Request(url, { method: "PUT", headers }),
     { aws: { signQuery: true, allHeaders: true } }
   );
   return signed.url.toString();

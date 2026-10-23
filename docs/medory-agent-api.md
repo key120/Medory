@@ -178,7 +178,7 @@ UNKNOWN_DATE = "就诊日期未知"
 
 | Method | Path | 说明 |
 |---|---|---|
-| POST | `/api/members/:memberId/documents/presign` | 签发 R2 直传 URL + 落 `pending` 行；同成员同 sha256 去重（`duplicate: true` 时 `upload_url=null`） |
+| POST | `/api/members/:memberId/documents/presign` | 签发 R2 直传 URL + 落 `pending` 行；同成员同 sha256 去重（`duplicate: true` 时 `upload_url=null`）。**直传 PUT 必须带两个签名头**：`Content-Type: <presign 声明的 mime>` 与 `x-amz-checksum-sha256: <声明 sha256 的 Base64>`（`sha256HexToChecksumBase64`）；少带或不符会被 R2 拒绝（签名不匹配/校验失败） |
 | POST | `/api/members/:memberId/documents/:docId/complete` | R2 上传完成校验（`head` + sha 重算），通过则入解析队列，返回 `202 { parse_status: "processing" }` |
 | GET  | `/api/members/:memberId/documents/:docId/file` | 302 → 原件 presigned GET |
 | GET  | `/api/members/:memberId/documents/:docId/thumb` | 缩略图（WebP），命中流式回源 + `Cache-Control: private`；无缩略图 302 回原件 |

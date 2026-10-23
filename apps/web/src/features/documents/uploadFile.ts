@@ -1,6 +1,8 @@
 import {
   ACCEPTED_MIME_TYPES,
   MAX_FILE_BYTES,
+  ORIGINAL_CHECKSUM_HEADER,
+  sha256HexToChecksumBase64,
   type AcceptedMimeType,
   type CompleteResponse,
   type ParseStatus,
@@ -36,13 +38,21 @@ async function normalizeFile(file: File): Promise<File> {
 
 /**
  * 直传 R2 并汇报进度。用 XMLHttpRequest 而非 fetch：fetch 没有标准的上传进度事件。
- * 只设 Content-Type —— presigned PUT 的签名恰好覆盖这一个头，多设会导致签名不匹配。
+ * 只设 Content-Type 与 x-amz-checksum-sha256——恰是 presigned PUT 签名覆盖的两个头，
+ * 多设会导致签名不匹配。校验头把内容绑进签名（与 presign 声明的 sha256 同源）：
+ * 同一 URL 只能提交这份字节，complete 校验通过后无法再覆盖原件。
  */
-function putWithProgress(url: string, file: File, onProgress: (percent: number) => void): Promise<void> {
+function putWithProgress(
+  url: string,
+  file: File,
+  sha256: string,
+  onProgress: (percent: number) => void
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);
     xhr.setRequestHeader("Content-Type", file.type);
+    xhr.setRequestHeader(ORIGINAL_CHECKSUM_HEADER, sha256HexToChecksumBase64(sha256));
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
     };
@@ -114,7 +124,7 @@ export async function uploadFile(
     ? makeThumbnail(file).catch(() => null)
     : Promise.resolve(null);
 
-  await putWithProgress(presign.upload_url, file, (percent) => onProgress("uploading", percent));
+  await putWithProgress(presign.upload_url, file, sha256, (percent) => onProgress("uploading", percent));
 
   // 原件已传完、到 R2 的连接已热：此时缩略图通常早已生成好，await 立即返回。补发它的 PUT，
   // 失败静默——卡片取图端点会回退原件，用户无感。缩略图绝不参与 sha 校验、不改原件字节。

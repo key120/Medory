@@ -333,6 +333,129 @@ describe("presign", () => {
     for (const s of statuses) expect([200, 201, 409]).toContain(s);
     expect(await countBySha(m, "1".repeat(64))).toBe(1);
   });
+
+  // ---- 去重归属错位（P1 修复）：findBySha 必须带 user_id，恢复 UPDATE 失败必须关闭 ----
+  // 脏行构造：member_id 属于当前用户的成员，但 user_id/r2_key 指向另一用户（历史脏数据、
+  // 手工迁移错位的形态）。找不到属主匹配行时绝不签名、绝不泄露存在性。
+  async function seedMisplacedPending(
+    memberId: string,
+    strangerId: string,
+    sha256: string
+  ): Promise<string> {
+    const docId = "misplaced-" + sha256.slice(0, 6);
+    const strangerKey = `users/${strangerId}/members/m-stranger/${docId}.jpg`;
+    await env.DB.prepare(
+      `INSERT INTO documents
+         (id, member_id, user_id, r2_key, file_name, mime_type, size_bytes, sha256, parse_status, created_at)
+       VALUES (?, ?, ?, ?, 'stranger.jpg', 'image/jpeg', 4, ?, 'pending', ?)`
+    )
+      .bind(docId, memberId, strangerId, strangerKey, sha256, Date.now())
+      .run();
+    return docId;
+  }
+
+  it("归属错位的 pending 脏行：跨用户 presign 返回 404，不签名、不泄露他人行", async () => {
+    const owner = await registerUser(app, env, "owner@example.com");
+    const stranger = await registerUser(app, env, "stranger@example.com");
+    const m = await createMemberFor(app, env, owner.cookie, "档案");
+    const sha = "9a".padEnd(64, "0");
+    const docId = await seedMisplacedPending(m, stranger.userId, sha);
+    const strangerKeyBefore = (
+      await env.DB.prepare("SELECT r2_key FROM documents WHERE id=?").bind(docId).first<{ r2_key: string }>()
+    )?.r2_key;
+
+    const res = await presign(owner.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: sha,
+    });
+
+    // fail closed：不把他人行当自己的可恢复上传，也不暴露 duplicate/document_id
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+    // 他人行原样保留（不修复、不删除——清理是运维动作，不是本请求的职责）
+    const after = await rowById(docId);
+    expect(after?.r2_key).toBe(strangerKeyBefore);
+    expect(after?.parse_status).toBe("pending");
+  });
+
+  it("归属错位的 UPLOAD_ failed 脏行：同样 404，绝不给他人 r2_key 再签名", async () => {
+    const owner = await registerUser(app, env, "owner2@example.com");
+    const stranger = await registerUser(app, env, "stranger2@example.com");
+    const m = await createMemberFor(app, env, owner.cookie, "档案");
+    const sha = "9b".padEnd(64, "0");
+    const docId = await seedMisplacedPending(m, stranger.userId, sha);
+    await env.DB.prepare(
+      "UPDATE documents SET parse_status='failed', parse_error='UPLOAD_HASH_MISMATCH' WHERE id=?"
+    )
+      .bind(docId)
+      .run();
+
+    const res = await presign(owner.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: sha,
+    });
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+    const after = await rowById(docId);
+    expect(after?.parse_status).toBe("failed"); // 未被重置为 pending
+    expect(after?.parse_error).toBe("UPLOAD_HASH_MISMATCH");
+  });
+
+  it("归属错位的 done 脏行：404 而非 duplicate=true（不泄露他人文档状态）", async () => {
+    const owner = await registerUser(app, env, "owner3@example.com");
+    const stranger = await registerUser(app, env, "stranger3@example.com");
+    const m = await createMemberFor(app, env, owner.cookie, "档案");
+    const sha = "9c".padEnd(64, "0");
+    const docId = await seedMisplacedPending(m, stranger.userId, sha);
+    await env.DB.prepare("UPDATE documents SET parse_status='done' WHERE id=?").bind(docId).run();
+
+    const res = await presign(owner.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: sha,
+    });
+
+    // 旧行为：duplicate=true + 他人 document_id/done 状态 —— 存在性泄露
+    expect(res.status).toBe(404);
+    const body = await res.json<{ document_id?: string; duplicate?: boolean }>();
+    expect(body.duplicate).toBeUndefined();
+    expect(body.document_id).toBeUndefined();
+  });
+
+  it("同成员跨用户重复 sha（A、B 各有同 hash 行）：findBySha 只命中本人行", async () => {
+    // members 表隔离保证 member 属于单个 user；这里验证 user_id 谓词本身：
+    // 用 A 的成员 + B 手工插入的行（模拟脏数据）。脏行占着 (member_id, sha256)
+    // 唯一索引的槽位 ⇒ A 无法插入第二行；findBySha（带 user_id）查不到本人行
+    // ⇒ fail closed 404，绝不把 B 的行当 A 的可恢复上传。
+    const a = await registerUser(app, env, "sha-a@example.com");
+    const b = await registerUser(app, env, "sha-b@example.com");
+    const m = await createMemberFor(app, env, a.cookie, "档案");
+    const sha = "9d".padEnd(64, "0");
+    await seedMisplacedPending(m, b.userId, sha);
+
+    const res = await presign(a.cookie, m, {
+      file_name: "报告.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 4,
+      sha256: sha,
+    });
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+    // 两行并存（脏行未被触碰）；A 没有建出第二行
+    const rows = await env.DB.prepare(
+      "SELECT user_id FROM documents WHERE member_id = ? AND sha256 = ?"
+    )
+      .bind(m, sha)
+      .all<{ user_id: string }>();
+    expect(rows.results.map((r) => r.user_id)).toEqual([b.userId]);
+  });
 });
 
 // ============ Step 4：complete ============
