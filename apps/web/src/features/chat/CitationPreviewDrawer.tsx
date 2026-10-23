@@ -37,13 +37,17 @@ interface Range {
 
 /**
  * 单条引用的偏移校验：缺失/非整数/倒置/越界一律判为不可定位（fail closed）。
+ * 此外核对偏移切出的文字与落库 quote **逐字一致**：文档 reparse 后同一位置可能
+ * 已是不同内容（数值更新、前插页），偏移虽合法但高亮新值等于把新数据伪装成旧
+ * 回答的证据——同样退回已存 quote，绝不猜近似位置。
  * 调用方转而展示落库时已存好的 quote，绝不渲染空高亮或猜出来的范围。
  */
 function validRange(content: string, citation: Citation): Range | null {
-  const { char_start: start, char_end: end } = citation;
+  const { char_start: start, char_end: end, quote } = citation;
   if (start === null || end === null) return null;
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return null;
   if (start < 0 || end > content.length || end <= start) return null;
+  if (content.slice(start, end) !== quote) return null;
   return { start, end };
 }
 

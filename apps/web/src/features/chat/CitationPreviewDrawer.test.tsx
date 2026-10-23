@@ -205,6 +205,58 @@ describe("CitationPreviewDrawer", () => {
     expect(screen.queryByTestId("citation-highlight")).toBeNull();
   });
 
+  it("重解析后正文变化（偏移仍合法但文字不同）：降级为引文快照，不把新数据当旧证据", async () => {
+    // 场景：旧回答引用「血糖 6.1」，文档重解析后同一位置变成「血糖 9.9」——
+    // 偏移不越界，但高亮新值等于伪造旧回答的证据。必须退回落库 quote。
+    const changed = CONTENT_MD.replace(QUOTE, "空腹血糖 9.9 mmol/L，属明显升高");
+    mockDocument({ data: detail({ content_md: changed }) });
+    render(<CitationPreviewDrawer memberId="member-1" citations={[citation]} open onOpenChange={vi.fn()} />);
+
+    expect(await screen.findByText("无法定位原文片段")).toBeTruthy();
+    expect(screen.getByTestId("citation-quote-fallback").textContent).toContain(QUOTE);
+    // 旧 quote 完整展示，而 9.9 只出现在正文预览里、绝不进高亮
+    expect(screen.queryByTestId("citation-highlight")).toBeNull();
+    expect(screen.getByTestId("citation-quote-fallback").textContent).not.toContain("9.9");
+  });
+
+  it("正文前插内容导致范围平移（文字恰好仍对不上）：同样降级，不猜近似位置", async () => {
+    // 前插 40 字 ⇒ 旧偏移切到的是别的内容，一律退回引文，不做「搜索附近」的猜测
+    const shifted = "（2026 年复查新增页）检验报告续页说明与备注栏。" + CONTENT_MD;
+    mockDocument({ data: detail({ content_md: shifted }) });
+    render(<CitationPreviewDrawer memberId="member-1" citations={[citation]} open onOpenChange={vi.fn()} />);
+
+    expect(await screen.findByText("无法定位原文片段")).toBeTruthy();
+    expect(screen.queryByTestId("citation-highlight")).toBeNull();
+  });
+
+  it("同组一条失配一条一致：失配的单独退回，有效的照常高亮（不连累）", async () => {
+    const secondText = "建议规律复查";
+    const secondStart = CONTENT_MD.indexOf(secondText);
+    const second: Citation = {
+      ...citation,
+      chunk_id: "doc-1:9",
+      char_start: secondStart,
+      char_end: secondStart + secondText.length,
+      quote: secondText,
+    };
+    // 第一条引用的 quote 与正文不一致（模拟部分内容被改写），第二条仍一致
+    const tampered: Citation = { ...citation, quote: "已被改写的旧文字" };
+
+    render(
+      <CitationPreviewDrawer
+        memberId="member-1"
+        citations={[tampered, second]}
+        open
+        onOpenChange={vi.fn()}
+      />
+    );
+
+    const marks = await screen.findAllByTestId("citation-highlight");
+    expect(marks.map((m) => m.textContent)).toEqual([secondText]);
+    expect(screen.getByTestId("citation-quote-fallback").textContent).toContain("已被改写的旧文字");
+    expect(screen.getByText("无法定位原文片段")).toBeTruthy();
+  });
+
   it("原件不可用（404）：显示「原件暂不可用」，引文仍可读，不白屏不出错", async () => {
     mockDocument({ data: undefined, isError: true });
     render(<CitationPreviewDrawer memberId="member-1" citations={[citation]} open onOpenChange={vi.fn()} />);
