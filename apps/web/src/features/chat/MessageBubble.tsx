@@ -5,6 +5,17 @@ import { cn } from "@/lib/utils";
 import { CitationList } from "./CitationCard";
 import { stripCiteMarkers } from "./citeMarkers";
 
+/**
+ * Markdown 图片降级为纯文本图说。安全约束（P1 修复）：模型输出可能被资料里的
+ * 恶意指令诱导，把健康信息拼进 `![…](https://…)` 的 URL；浏览器渲染 img 即自动
+ * 发出请求，流式阶段就泄露、事后引用校验无法撤回。禁用 raw HTML 不覆盖 Markdown
+ * 图片语法，故在组件层拦截：不产出任何 img（也杜绝 video/iframe/资源地址），
+ * 只保留 alt 文本。原件查看走受控的 /file 预览，与这里无关。
+ */
+function SafeImage({ alt }: { alt?: string; node?: unknown }) {
+  return <span data-testid="markdown-image-placeholder">{alt ?? "图片"}</span>;
+}
+
 export interface MessageBubbleProps {
   role: Message["role"];
   content: string;
@@ -56,7 +67,9 @@ export function MessageBubble({
         )}
       >
         <div className="break-words [&_a]:text-accent [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-black/15 [&_blockquote]:pl-3 [&_code]:text-xs [&_li]:ml-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_pre]:overflow-x-auto [&_strong]:font-semibold [&_table]:my-2 [&_table]:w-full [&_table]:text-xs [&_td]:border [&_td]:border-black/10 [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-black/10 [&_th]:px-2 [&_th]:py-1 [&_ul]:list-disc [&_ul]:pl-5">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: SafeImage }}>
+            {text}
+          </ReactMarkdown>
         </div>
         {citations.length > 0 && <CitationList citations={citations} onOpen={onCitationOpen ?? (() => {})} />}
       </div>
