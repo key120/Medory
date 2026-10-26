@@ -132,12 +132,13 @@ function pdfEnvelopeMessages(content: string): LLMMessage[] {
 async function transcribeImage(provider: LLMProvider, input: ParseInput): Promise<TranscribeResult> {
   let failure = "TRANSCRIPTION_FAILED";
   let diagnostic: string | undefined;
+  let retryHint = "";
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const raw = await provider.vision({
         bytes: input.bytes,
         mimeType: input.mimeType,
-        prompt: buildTranscribePrompt(),
+        prompt: `${buildTranscribePrompt()}${retryHint}`,
       });
       const parsed = transcribeResultSchema.safeParse(safeJsonParse(raw));
       if (parsed.success) return parsed.data;
@@ -145,7 +146,12 @@ async function transcribeImage(provider: LLMProvider, input: ParseInput): Promis
     } catch (error) {
       // 只记失败性质，绝不把模型输出（可能含姓名等原文片段）写进 message
       diagnostic = diagnosticCode(error);
-      failure = error instanceof SyntaxError ? "TRANSCRIPTION_JSON_INVALID" : "TRANSCRIPTION_CALL_FAILED";
+      const jsonInvalid = error instanceof SyntaxError;
+      failure = jsonInvalid ? "TRANSCRIPTION_JSON_INVALID" : "TRANSCRIPTION_CALL_FAILED";
+      // 不回灌原始异常或非法输出；调用失败时也不谎称模型输出有语法错误。
+      retryHint = jsonInvalid
+        ? "\n上一次输出不是合法 JSON。请重新查看同一张图片，检查字符串的换行、双引号和反斜杠转义，重新输出完整且可被 JSON.parse 解析的 JSON object，不要输出 code fence 或额外说明。"
+        : "";
     }
   }
   // diagnosticCode 优先用下游 HTTP 码；无 HTTP 码时回落到安全的失败子类型

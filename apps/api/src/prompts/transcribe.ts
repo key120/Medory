@@ -14,6 +14,10 @@ export function buildTranscribePrompt(): string {
     '- "doc_date": 文档日期，格式 YYYY-MM-DD；无法确定用 null。',
     '- "patient_name" / "institution" / "department" / "summary": 无法确定的字段用 null。',
     '- "content_md": 必填，图片全文的 Markdown 转录，不得为空。',
+    "JSON 编码要求：",
+    String.raw`- content_md 是 JSON 字符串：换行用 \n、双引号用 \"、原文反斜杠用 \\；JSON.parse 解码后必须还原原文，不得删除或改写字符。`,
+    String.raw`- Markdown 和单位中的 *、^、_ 无需额外转义，禁止 \*、\^、\_ 等非法 JSON 转义。`,
+    "- 输出前确认完整 JSON object 可被 JSON.parse 解析，content_md 必须完整，不得截断。",
   ].join("\n");
 }
 

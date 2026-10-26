@@ -135,6 +135,110 @@ describe("parseDocument", () => {
     expect(fake.visionCalls).toHaveLength(2);
   });
 
+  describe("transcription JSON escape", () => {
+    it("首次转录提示要求合法 JSON 编码，解码后保留原文", async () => {
+      const fake = new FakeLLMProvider();
+      const content = '白细胞 8.99 × 10^9/L\n备注 "复查"，原文反斜杠 \\*';
+      fake.visionResults.push(JSON.stringify({ doc_type: "other", content_md: content }));
+
+      const result = await parseDocument(fake, imageInput);
+
+      expect(result.content_md).toBe(content);
+      expect(fake.visionCalls).toHaveLength(1);
+      const prompt = fake.visionCalls[0].prompt;
+      expect(prompt).toContain("JSON.parse");
+      for (const escape of [String.raw`\n`, String.raw`\"`, String.raw`\\`]) {
+        expect(prompt).toContain(escape);
+      }
+    });
+
+    it("非法转义后附修正提示，只接受第二次合法 JSON 的全文", async () => {
+      const fake = new FakeLLMProvider();
+      const content = String.raw`PRIVATE_SOURCE_MARKER 检验报告\* 单位 10^9/L`;
+      fake.visionResults.push(
+        String.raw`{"doc_type":"other","content_md":"PRIVATE_SOURCE_MARKER 检验报告\* 单位 10^9/L"}`,
+        JSON.stringify({ doc_type: "other", content_md: content }),
+      );
+
+      const result = await parseDocument(fake, imageInput);
+
+      expect(result.status).toBe("done");
+      expect(result.content_md).toBe(content);
+      expect(fake.visionCalls).toHaveLength(2);
+      expect(fake.chatCalls).toHaveLength(1);
+      expect(fake.visionCalls[1].bytes).toBe(imageInput.bytes);
+      expect(fake.visionCalls[1].mimeType).toBe(imageInput.mimeType);
+      expect(fake.visionCalls[1].prompt).toContain("上一次输出不是合法 JSON");
+      expect(fake.visionCalls[1].prompt).toContain("JSON.parse");
+      expect(fake.visionCalls[1].prompt).not.toBe(fake.visionCalls[0].prompt);
+      expect(fake.visionCalls[1].prompt).not.toContain("PRIVATE_SOURCE_MARKER");
+    });
+
+    it("两次非法转义仍拒绝，不修补正文或进入结构化", async () => {
+      const fake = new FakeLLMProvider();
+      const invalid = String.raw`{"doc_type":"other","content_md":"PRIVATE_SOURCE_MARKER 检验报告\*"}`;
+      fake.visionResults.push(invalid, invalid);
+
+      const error = await parseDocument(fake, imageInput).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({
+        code: "TRANSCRIPTION_FAILED",
+        diagnosticCode: "TRANSCRIPTION_JSON_INVALID",
+        stage: "transcription",
+      });
+      expect((error as ParseError).message).not.toContain("PRIVATE_SOURCE_MARKER");
+      expect(fake.visionCalls).toHaveLength(2);
+      expect(fake.chatCalls).toHaveLength(0);
+    });
+
+    it("JSON 修正提示不包含 SyntaxError 的原始消息", async () => {
+      const fake = new FakeLLMProvider();
+      fake.visionResults.push(
+        new SyntaxError("PRIVATE_ERROR_MARKER 模型输出中的患者信息"),
+        JSON.stringify({ doc_type: "other", content_md: "完整转录" }),
+      );
+
+      const result = await parseDocument(fake, imageInput);
+
+      expect(result.content_md).toBe("完整转录");
+      expect(fake.visionCalls).toHaveLength(2);
+      expect(fake.visionCalls[1].prompt).toContain("上一次输出不是合法 JSON");
+      expect(fake.visionCalls[1].prompt).not.toContain("PRIVATE_ERROR_MARKER");
+      expect(fake.visionCalls[1].prompt).not.toContain("患者信息");
+    });
+
+    it("HTTP 调用失败不误加 JSON 修正提示", async () => {
+      const fake = new FakeLLMProvider();
+      fake.visionResults.push(
+        new Error("LLM_HTTP_503"),
+        JSON.stringify({ doc_type: "other", content_md: "完整转录" }),
+      );
+
+      const result = await parseDocument(fake, imageInput);
+
+      expect(result.content_md).toBe("完整转录");
+      expect(fake.visionCalls).toHaveLength(2);
+      expect(fake.visionCalls[1].prompt).toBe(fake.visionCalls[0].prompt);
+      expect(fake.visionCalls[1].prompt).not.toContain("上一次输出不是合法 JSON");
+    });
+
+    it("schema 失败不误加 JSON 语法修正提示", async () => {
+      const fake = new FakeLLMProvider();
+      fake.visionResults.push(
+        JSON.stringify({ doc_type: "other" }),
+        JSON.stringify({ doc_type: "other", content_md: "完整转录" }),
+      );
+
+      const result = await parseDocument(fake, imageInput);
+
+      expect(result.content_md).toBe("完整转录");
+      expect(fake.visionCalls).toHaveLength(2);
+      expect(fake.visionCalls[1].prompt).toBe(fake.visionCalls[0].prompt);
+      expect(fake.visionCalls[1].prompt).not.toContain("上一次输出不是合法 JSON");
+    });
+  });
+
   it("转录两次失败抛 TRANSCRIPTION_FAILED", async () => {
     const fake = new FakeLLMProvider();
     fake.visionResults.push("not json", "still invalid");
