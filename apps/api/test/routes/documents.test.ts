@@ -652,19 +652,19 @@ describe("列表 / 详情 / file", () => {
     expect(loc).toContain("X-Amz-Signature=");
   });
 
-  it("thumb 端点命中缩略图对象时流式回源，带 image/webp + private 缓存头", async () => {
+  it("thumb 端点命中缩略图对象时流式回源，带 image/jpeg + private 缓存头", async () => {
     const u = await registerUser(app, env, "th1@example.com");
     const m = await createMemberFor(app, env, u.cookie, "档案");
     const doc = await seedPendingDocument(env, u.userId, m, "thumb-1", "th".padEnd(64, "0"));
-    // 缩略图键与服务端 buildThumbKey 一致：与原件同前缀、同 docId、后缀 .thumb.webp
-    const thumbKey = `users/${u.userId}/members/${m}/${doc.id}.thumb.webp`;
-    await env.BUCKET.put(thumbKey, "WEBP-THUMB-BYTES");
+    // 缩略图键与服务端 buildThumbKey 一致：与原件同前缀、同 docId、后缀 .thumb.jpg
+    const thumbKey = `users/${u.userId}/members/${m}/${doc.id}.thumb.jpg`;
+    await env.BUCKET.put(thumbKey, "JPEG-THUMB-BYTES");
 
     const res = await app.request(`${docsBase(m)}/${doc.id}/thumb`, { headers: { cookie: u.cookie } }, env);
     expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toBe("image/webp");
+    expect(res.headers.get("content-type")).toBe("image/jpeg");
     expect(res.headers.get("cache-control")).toBe("private, max-age=86400");
-    expect(await res.text()).toBe("WEBP-THUMB-BYTES");
+    expect(await res.text()).toBe("JPEG-THUMB-BYTES");
   });
 
   it("thumb 端点未命中缩略图（老文档）回退原件 302", async () => {
@@ -679,13 +679,42 @@ describe("列表 / 详情 / file", () => {
     expect(loc).toContain("X-Amz-Signature=");
   });
 
+  // 迁移兼容：缩略图键从 .thumb.webp 改为 .thumb.jpg（Safari 无 WebP 编码器）。
+  // 线上已存量 36 个 webp 缩略图，必须继续可用，否则存量用户的卡片退回拉 4MB 原件。
+  it("thumb 端点回退到存量 webp 缩略图（.thumb.webp），按其真实格式回源", async () => {
+    const u = await registerUser(app, env, "th4@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "thumb-4", "t4".padEnd(64, "0"));
+    // 只写旧格式缩略图，不写新的 .jpg
+    await env.BUCKET.put(`users/${u.userId}/members/${m}/${doc.id}.thumb.webp`, "OLD-WEBP-BYTES");
+
+    const res = await app.request(`${docsBase(m)}/${doc.id}/thumb`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(200);
+    // 内容类型必须是对象真实格式，否则浏览器按错误类型解码会失败
+    expect(res.headers.get("content-type")).toBe("image/webp");
+    expect(await res.text()).toBe("OLD-WEBP-BYTES");
+  });
+
+  it("thumb 端点优先返回新格式 .jpg（两种格式并存时）", async () => {
+    const u = await registerUser(app, env, "th5@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "thumb-5", "t5".padEnd(64, "0"));
+    await env.BUCKET.put(`users/${u.userId}/members/${m}/${doc.id}.thumb.jpg`, "NEW-JPEG-BYTES");
+    await env.BUCKET.put(`users/${u.userId}/members/${m}/${doc.id}.thumb.webp`, "OLD-WEBP-BYTES");
+
+    const res = await app.request(`${docsBase(m)}/${doc.id}/thumb`, { headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/jpeg");
+    expect(await res.text()).toBe("NEW-JPEG-BYTES");
+  });
+
   it("跨成员取缩略图返回 404（守卫在位，且不因缓存头泄露存在性）", async () => {
     const u = await registerUser(app, env, "th3@example.com");
     const a = await createMemberFor(app, env, u.cookie, "甲");
     const b = await createMemberFor(app, env, u.cookie, "乙");
     // 文档属于成员 a，且真的写了缩略图对象；用成员 b 的路径去取必须 404，绝不回源他人缩略图
     const doc = await seedPendingDocument(env, u.userId, a, "thumb-3", "t3".padEnd(64, "0"));
-    await env.BUCKET.put(`users/${u.userId}/members/${a}/${doc.id}.thumb.webp`, "A-THUMB");
+    await env.BUCKET.put(`users/${u.userId}/members/${a}/${doc.id}.thumb.jpg`, "A-THUMB");
 
     const res = await app.request(`${docsBase(b)}/${doc.id}/thumb`, { headers: { cookie: u.cookie } }, env);
     expect(res.status).toBe(404);
@@ -774,7 +803,7 @@ describe("delete", () => {
     const m = await createMemberFor(app, env, u.cookie, "档案");
     const doc = await seedPendingDocument(env, u.userId, m, "del-1", "x1".padEnd(64, "0"));
     // 同时落一个缩略图对象，验证删除会连它一起清（否则遗留孤儿缩略图）
-    const thumbKey = `users/${u.userId}/members/${m}/${doc.id}.thumb.webp`;
+    const thumbKey = `users/${u.userId}/members/${m}/${doc.id}.thumb.jpg`;
     await env.BUCKET.put(thumbKey, "THUMB");
     expect(await env.BUCKET.head(doc.r2Key)).not.toBeNull();
     expect(await env.BUCKET.head(thumbKey)).not.toBeNull();
@@ -789,6 +818,24 @@ describe("delete", () => {
     expect(await rowById(doc.id)).toBeNull();
     expect(await env.BUCKET.head(doc.r2Key)).toBeNull();
     expect(await env.BUCKET.head(thumbKey)).toBeNull();
+  });
+
+  it("删除时连存量 webp 格式的旧缩略图一起清（迁移期不留孤儿对象）", async () => {
+    const u = await registerUser(app, env, "x1b@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "del-1b", "x1b".padEnd(64, "0"));
+    // 迁移前写入的旧格式缩略图
+    const legacyThumbKey = `users/${u.userId}/members/${m}/${doc.id}.thumb.webp`;
+    await env.BUCKET.put(legacyThumbKey, "LEGACY-THUMB");
+    expect(await env.BUCKET.head(legacyThumbKey)).not.toBeNull();
+
+    const res = await app.request(
+      `${docsBase(m)}/${doc.id}`,
+      { method: "DELETE", headers: { cookie: u.cookie } },
+      env
+    );
+    expect(res.status).toBe(200);
+    expect(await env.BUCKET.head(legacyThumbKey)).toBeNull();
   });
 
   it("已 claim 的删除也同步清理三处存储并 200（回归：不再返回 202、不再永久卡 deleting）", async () => {

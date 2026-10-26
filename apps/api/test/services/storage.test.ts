@@ -42,8 +42,8 @@ describe("buildR2Key", () => {
 });
 
 describe("buildThumbKey", () => {
-  it("与原件同前缀、同 docId，后缀 .thumb.webp（落在成员前缀下）", () => {
-    expect(buildThumbKey("u1", "m1", "d1")).toBe("users/u1/members/m1/d1.thumb.webp");
+  it("与原件同前缀、同 docId，后缀 .thumb.jpg（落在成员前缀下）", () => {
+    expect(buildThumbKey("u1", "m1", "d1")).toBe("users/u1/members/m1/d1.thumb.jpg");
   });
 
   it("与原件键同前缀 ⇒ 删成员的前缀清扫天然连它一起清", () => {
@@ -110,7 +110,7 @@ describe("presignPut", () => {
   });
 
   it("不传 checksum（缩略图等无内容绑定的旁路）时不签 checksum 头", async () => {
-    const raw = await presignPut(env, "users/u1/members/m1/d1.thumb.webp", "image/webp");
+    const raw = await presignPut(env, "users/u1/members/m1/d1.thumb.jpg", "image/jpeg");
     expect(new URL(raw).searchParams.get("X-Amz-SignedHeaders") ?? "").not.toContain("checksum");
   });
 

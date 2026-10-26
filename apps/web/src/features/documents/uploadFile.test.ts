@@ -259,8 +259,8 @@ describe("uploadFile 缩略图（Task 4：并行生成 + 热连接补传 + 失�
   };
   const thumbComplete = { status: 202, body: { document_id: "doc-t", parse_status: "processing" } };
 
-  it("thumb_upload_url 非空时生成缩略图并补发 image/webp 的 PUT，complete 照常", async () => {
-    makeThumbnailMock.mockResolvedValue(new Blob(["webp"], { type: "image/webp" }));
+  it("thumb_upload_url 非空时生成缩略图并补发 image/jpeg 的 PUT，complete 照常", async () => {
+    makeThumbnailMock.mockResolvedValue(new Blob(["jpeg"], { type: "image/jpeg" }));
     const calls = stubFetch([thumbPresign, thumbComplete]);
     const { onProgress } = collectPhases();
 
@@ -271,8 +271,8 @@ describe("uploadFile 缩略图（Task 4：并行生成 + 热连接补传 + 失�
     expect(xhrCalls).toHaveLength(2);
     const thumbPut = xhrCalls.find((x) => x.url.includes("put-thumb"));
     expect(thumbPut?.method).toBe("PUT");
-    // 缩略图 PUT 的 Content-Type 必须恰是签名覆盖的 image/webp
-    expect(thumbPut?.headers["Content-Type"]).toBe("image/webp");
+    // 缩略图 PUT 的 Content-Type 必须恰是签名覆盖的 image/jpeg
+    expect(thumbPut?.headers["Content-Type"]).toBe("image/jpeg");
     // complete 仍照常发出
     expect(calls[1].url).toBe("/api/members/member-1/documents/doc-t/complete");
     expect(result.documentId).toBe("doc-t");
@@ -292,7 +292,7 @@ describe("uploadFile 缩略图（Task 4：并行生成 + 热连接补传 + 失�
   });
 
   it("缩略图 PUT 失败被吞掉，绝不阻断上传成功", async () => {
-    makeThumbnailMock.mockResolvedValue(new Blob(["webp"], { type: "image/webp" }));
+    makeThumbnailMock.mockResolvedValue(new Blob(["jpeg"], { type: "image/jpeg" }));
     xhrFailUrlSubstring = "put-thumb"; // 只让缩略图 PUT 失败，原件 PUT 成功
     const calls = stubFetch([thumbPresign, thumbComplete]);
     const { onProgress } = collectPhases();

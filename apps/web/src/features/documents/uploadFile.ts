@@ -64,14 +64,14 @@ function putWithProgress(
 }
 
 /**
- * 缩略图直传 R2。与原件同理走 presigned PUT，Content-Type 必须恰好是签名覆盖的那一个（image/webp），
+ * 缩略图直传 R2。与原件同理走 presigned PUT，Content-Type 必须恰好是签名覆盖的那一个（image/jpeg），
  * 多设头会破坏签名。无进度回调（缩略图很小）。调用方对其失败一律吞掉——尽力而为。
  */
 function putThumbnail(url: string, blob: Blob): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);
-    xhr.setRequestHeader("Content-Type", "image/webp");
+    xhr.setRequestHeader("Content-Type", "image/jpeg");
     xhr.onload = () =>
       xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`R2_THUMB_${xhr.status}`));
     xhr.onerror = () => reject(new Error("R2_THUMB_NETWORK"));

@@ -18,9 +18,11 @@ import {
   updateDocumentRequestSchema,
 } from "@medory/shared";
 import {
+  buildLegacyThumbKey,
   buildR2Key,
   buildThumbKey,
   computeSha256Hex,
+  LEGACY_THUMBNAIL_MIME,
   presignGet,
   presignPut,
   THUMBNAIL_MIME,
@@ -92,7 +94,7 @@ function isUniqueConstraintError(error: unknown): boolean {
   return parts.some((p) => /unique constraint failed/i.test(p));
 }
 
-// 图片类文档才签缩略图 PUT（image/webp）；非图片返回 null。
+// 图片类文档才签缩略图 PUT（image/jpeg）；非图片返回 null。
 // 缩略图键由服务端可信上下文派生（buildThumbKey），绝不接受客户端传键。
 async function thumbUploadUrlFor(
   c: Context<AppEnv>,
@@ -540,14 +542,21 @@ documents.get("/:docId/thumb", requireMemberAccess, requireDocumentAccess, async
     .first<{ r2_key: string }>();
   if (!row) return c.json({ error: "NOT_FOUND" }, 404);
 
-  const thumb = await c.env.BUCKET.get(buildThumbKey(userId, memberId, docId));
-  if (thumb) {
+  // 新格式（JPEG）优先；未命中则回源迁移期存量的旧格式（WebP）——存量文档的缩略图不能因
+  // 改键而失效，否则卡片退回拉 4MB 原件。
+  const candidates: Array<{ key: string; mime: string }> = [
+    { key: buildThumbKey(userId, memberId, docId), mime: THUMBNAIL_MIME },
+    { key: buildLegacyThumbKey(userId, memberId, docId), mime: LEGACY_THUMBNAIL_MIME },
+  ];
+  for (const candidate of candidates) {
+    const thumb = await c.env.BUCKET.get(candidate.key);
+    if (!thumb) continue;
     // 直接把 R2 body 流式转发，绝不 arrayBuffer() 整段缓冲（内存红线）。
     // private：仅浏览器缓存、不进 Cloudflare 边缘共享缓存 ⇒ 无跨用户边缘泄漏；URL 稳定 ⇒ 重复打开命中缓存瞬显。
     return new Response(thumb.body, {
       status: 200,
       headers: {
-        "content-type": THUMBNAIL_MIME,
+        "content-type": candidate.mime,
         "cache-control": "private, max-age=86400",
       },
     });
@@ -651,8 +660,10 @@ export async function finalizeDeletion(
 
   // 2) 再删 R2 原件与缩略图（单文档：删精确 key）。缩略图可能不存在（非图片/老文档），
   //    R2 delete 对不存在的键是幂等 no-op，无需先探测。
+  //    新旧两种格式都删：迁移期存量 .thumb.webp 若不清，会留下永远无人访问的孤儿对象。
   await env.BUCKET.delete(r2Key);
   await env.BUCKET.delete(buildThumbKey(userId, memberId, documentId));
+  await env.BUCKET.delete(buildLegacyThumbKey(userId, memberId, documentId));
 
   // 3) 最后删 D1 行（仅当仍处于 deletion_requested=1）；级联清除 chunks / facts。
   await env.DB.prepare(

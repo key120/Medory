@@ -35,15 +35,38 @@ export function buildR2Key(
   return `users/${userId}/members/${memberId}/${documentId}.${extensionForMime(mimeType)}`;
 }
 
-/** 缩略图对象的 MIME（客户端 canvas 编码、presigned PUT 签名、取图端点回源三处必须一致）。 */
-export const THUMBNAIL_MIME = "image/webp";
+/**
+ * 缩略图对象的 MIME（客户端 canvas 编码、presigned PUT 签名、取图端点回源三处必须一致）。
+ *
+ * 用 JPEG 而非 WebP：Safari / WebKit 全系**没有 canvas WebP 编码器**（toBlob 会静默退化成 PNG），
+ * 客户端根本产不出 WebP 缩略图。详见 apps/web/src/features/documents/makeThumbnail.ts 的说明。
+ */
+export const THUMBNAIL_MIME = "image/jpeg";
 
 /**
- * 缩略图对象键：与原件同前缀、同 documentId，仅后缀不同（`.thumb.webp`）。
+ * 迁移期旧格式缩略图（WebP）的 MIME。与 buildLegacyThumbKey 配套，只用于回源存量对象。
+ */
+export const LEGACY_THUMBNAIL_MIME = "image/webp";
+
+/**
+ * 缩略图对象键：与原件同前缀、同 documentId，仅后缀不同（`.thumb.jpg`）。
  * 只有图片类文档才有缩略图。同样把成员边界烧进存储路径，key 只能来自服务端可信上下文，
  * 绝不接受客户端传入。落在成员前缀下 ⇒ 删成员的 deleteByPrefix 天然连它一起清。
  */
 export function buildThumbKey(userId: string, memberId: string, documentId: string): string {
+  return `users/${userId}/members/${memberId}/${documentId}.thumb.jpg`;
+}
+
+/**
+ * **迁移期**的旧格式缩略图键（`.thumb.webp`）。
+ *
+ * 缩略图曾用 WebP，2026-10-26 因 Safari/WebKit 无 canvas WebP 编码器改为 JPEG。
+ * 线上仍存着存量 WebP 对象：取图端点要能回源它们（否则存量用户的卡片退回拉 4MB 原件），
+ * 删除链路也要连它们一起清（否则留孤儿对象）。
+ * 旧对象不需要主动迁移——它会随文档删除或被新上传的 JPEG 缩略图取代（键不同，两者可并存，
+ * 取图时新格式优先）。
+ */
+export function buildLegacyThumbKey(userId: string, memberId: string, documentId: string): string {
   return `users/${userId}/members/${memberId}/${documentId}.thumb.webp`;
 }
 

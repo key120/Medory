@@ -88,8 +88,11 @@ export interface PresignResponse {
   /** R2 presigned PUT URL，短时有效；duplicate 为 true 时为 null（无需再传） */
   upload_url: string | null;
   /**
-   * 图片类文档的缩略图 presigned PUT URL（image/webp）；非图片或 duplicate 时为 null。
+   * 图片类文档的缩略图 presigned PUT URL（image/jpeg）；非图片或 duplicate 时为 null。
    * 缩略图是尽力而为的派生对象：前端生成失败或不上传都不影响正文，取图端点会回退原件。
+   *
+   * MIME 是 JPEG 而非 WebP：Safari/WebKit 全系没有 canvas WebP 编码器，客户端根本产不出
+   * WebP 缩略图（详见 apps/web/src/features/documents/makeThumbnail.ts）。
    */
   thumb_upload_url: string | null;
   /** 同成员内已存在相同 sha256：不重复入库，document_id 即既有文档 */
