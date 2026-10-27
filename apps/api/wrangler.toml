@@ -90,11 +90,14 @@ VISION_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 EMBED_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 # AI Gateway 路由 id（embed 调用读 env.AI_GATEWAY_ID）
 AI_GATEWAY_ID = "medory"
-# 2026-10-23：用户指定换为 gpt-5.6-luna。换名当天已直连验证：认名（非流式 200、流式 SSE
-# 正常分帧）、遵从 system prompt（JSON 探针按指令输出）、错误 key 会被上游以 Invalid token
-# 拒绝。**慢性失败教训仍适用**（见下面 v4.1-flash 那条）：部署后必须在有档案的成员上问一句，
-# 以「带引用的回答」为判据，别只看请求 200。
-CHAT_MODEL = "gpt-5.6-luna"
+# 2026-10-27：用户指定换为 gemini-3.8-flash-thinking（thinking 型）。
+# **本条记录只是「改了名」，不是「验证可用」**——按下面 v4.1-flash 那条的慢性失败教训，
+# 部署后必须在有档案的成员上真问一句，以「带引用的回答」为判据，别只看请求 200。
+# 特别注意 thinking 型的帧结构：思考内容通常在 delta.reasoning_content，adapter 只取
+# delta.content（见 openai-compatible.ts），思考帧被静默跳过是对的；但若上游把**最终答案**
+# 也放进 reasoning_content 而 content 为空，流式会零 token → LLM_STREAM_INVALID 或空回答。
+# 换任何 thinking 型模型都要专门验这一条。
+CHAT_MODEL = "gemini-3.8-flash-thinking"
 # 2026-09-07～09-24：chat 模型连续试换中——deepseek-v4-flash（原基线，线上可用）→
 # claude-haiku-4-5-20251001-thinking（线上验证可用）→ gemini-3.8-flash（已部署但未测）→
 # deepseek-v4-flash-0731（线上长期可用，2026-09-21 及以前一直产出带引用的回答）→
