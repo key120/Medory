@@ -12,7 +12,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DocumentCard } from "./DocumentCard";
-import { useBatchDownloadDocuments, useDeleteDocument, useReparseDocument } from "./useDocuments";
+import {
+  useBatchDeleteDocuments,
+  useBatchDownloadDocuments,
+  usePendingBatchDeleteIds,
+  useReparseDocument,
+} from "./useDocuments";
 
 type SortMode = "upload-time" | "visit-time" | "institution-visit-time";
 
@@ -137,21 +142,34 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
   const [hint, setHint] = useState<string | null>(null);
 
   const reparse = useReparseDocument(memberId);
-  const remove = useDeleteDocument(memberId);
   const download = useBatchDownloadDocuments(memberId);
+  // 批量删除走独立 hook：乐观立即移除 + 六份并发，整批只失效一次列表。
+  const batchDelete = useBatchDeleteDocuments(memberId);
 
   // 批量删除的二次确认态（Radix Dialog，与 ConversationRow 的删除确认框同款用法）
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   // 在途标志：三个操作互斥（任一在途时工具栏三按钮全禁用，防双击并发）；
   // handleDownload 直接复用 download.isPending，不另设 state。
   const [parseRunning, setParseRunning] = useState(false);
-  const [deleteRunning, setDeleteRunning] = useState(false);
+  // 本组件发起的删除批次。memberId 随批次固定：切成员后旧批次不得写进新成员的 UI。
+  const [deleteBatch, setDeleteBatch] = useState<{ memberId: string; ids: string[] } | null>(null);
+  // 成员级 pending 遮罩：切页重挂后由 mutation cache 接管，本组件的 state 会丢。
+  const pendingDeleteIds = usePendingBatchDeleteIds(memberId);
+  const deleteRunning = deleteBatch !== null || pendingDeleteIds.length > 0;
   const batchInFlight = parseRunning || download.isPending || deleteRunning;
 
-  const uploaded = useMemo(() => [...documents].sort(byUploadTimeDesc), [documents]);
+  // 在途删除的资料不进视图：乐观移除已把它从缓存剔掉，遮罩负责挡住
+  // 「删除尚未落地时又来一次列表重取」的旧值复活。
+  const visibleDocuments = useMemo(() => {
+    if (pendingDeleteIds.length === 0) return documents;
+    const pending = new Set(pendingDeleteIds);
+    return documents.filter((document) => !pending.has(document.id));
+  }, [documents, pendingDeleteIds]);
+
+  const uploaded = useMemo(() => [...visibleDocuments].sort(byUploadTimeDesc), [visibleDocuments]);
   const groups = useMemo(
-    () => (sort === "upload-time" ? [] : groupedDocuments(documents, sort)),
-    [documents, sort]
+    () => (sort === "upload-time" ? [] : groupedDocuments(visibleDocuments, sort)),
+    [visibleDocuments, sort]
   );
 
 
@@ -234,21 +252,42 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
 
   async function confirmDelete() {
     const ids = [...selectedIds];
-    setDeleteRunning(true);
-    const failed = new Set<string>();
-    for (const id of ids) {
-      try {
-        await remove.mutateAsync(id);
-      } catch {
-        failed.add(id);
-      }
-    }
-    // 成功项被 useDeleteDocument 的 onSuccess 从缓存移除；失败项保留勾选，
-    // 下一轮点删除时只会针对剩余的失败项重试。
-    setSelectedIds(failed);
+    const batchMemberId = memberId;
+    // 同一同步块内关框 + 清选 + 记录批次：确认后立刻不再有模态遮罩。
     setConfirmingDelete(false);
-    setDeleteRunning(false);
-    setHint(failed.size > 0 ? `已删除 ${ids.length - failed.size} 份，${failed.size} 份删除失败，请重试` : null);
+    setSelectedIds(new Set());
+    setHint(null);
+    setDeleteBatch({ memberId: batchMemberId, ids });
+    try {
+      const result = await batchDelete.mutateAsync(ids);
+      // 切成员或卸载后不得把旧批次的结果写进当前 UI。
+      if (batchMemberId !== memberId) return;
+      if (result.failed.length > 0) {
+        // 失败项回到勾选态，用户可直接重试；已删除项不再勾选。
+        setSelectedIds((current) => {
+          const next = new Set(current);
+          for (const id of result.failed) next.add(id);
+          return next;
+        });
+        setHint(`已删除 ${result.succeeded.length} 份，${result.failed.length} 份删除失败，请重试`);
+      } else {
+        setHint(null);
+      }
+    } catch {
+      // 整批编排异常（如成员缺失、网络整体不可用）：全部视作失败，允许重试。
+      if (batchMemberId !== memberId) return;
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+      setHint(`已删除 0 份，${ids.length} 份删除失败，请重试`);
+    } finally {
+      // 只清自己发起的那一批：期间又起了新批次时不能误清。
+      setDeleteBatch((current) =>
+        current && current.memberId === batchMemberId && current.ids === ids ? null : current
+      );
+    }
   }
 
   /** 进入/退出批量管理；退出时清空选择、提示与在途确认态（进入时保持当前排序与分组结构）。 */
@@ -261,7 +300,9 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
     }
   }
 
-  if (documents.length === 0) {
+  // 删除在途时列表可能已空（全部勾选并删除）。此时不能提前显示普通空态——
+  // 用户需要看到「正在删除 N 份…」，否则会以为资料凭空消失、删除没生效。
+  if (visibleDocuments.length === 0 && !deleteRunning) {
     // 空态不套卡片边框：避免出现「空卡片里再套空卡片」的观感
     return (
       <div className="py-16 text-center">
@@ -279,11 +320,11 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
               aria-label 与可见文字一致（WCAG 2.5.3），否则语音控制说「点击全选」找不到。 */}
           {batchMode && (
             <label className="flex items-center gap-1.5 text-sm text-ink-soft">
-              <SelectAllCheckbox documents={documents} label="全选" selectedIds={selectedIds} onToggle={() => toggleGroupSelect(documents)} />
+              <SelectAllCheckbox documents={visibleDocuments} label="全选" selectedIds={selectedIds} onToggle={() => toggleGroupSelect(visibleDocuments)} />
               全选
             </label>
           )}
-          <p className="text-sm text-ink-soft">{batchMode ? `已选 ${selectedIds.size} 份` : `共 ${documents.length} 份资料`}</p>
+          <p className="text-sm text-ink-soft">{batchMode ? `已选 ${selectedIds.size} 份` : `共 ${visibleDocuments.length} 份资料`}</p>
         </div>
         {batchMode ? (
           <div data-testid="batch-actions" className="flex items-center gap-2.5">
@@ -344,17 +385,27 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
         )}
       </div>
 
-      {hint && <p className="mb-3 text-sm text-danger" role="status">{hint}</p>}
+      {/* 进行中与结果分色：进行中是中性灰（不是错误），结果失败才是红字。
+          进行中提示必须在列表已空时也出现——否则用户看不到任何反馈。 */}
+      {deleteRunning && (
+        <p className="mb-3 text-sm text-ink-soft" role="status">
+          正在删除 {deleteBatch ? deleteBatch.ids.length : pendingDeleteIds.length} 份…
+        </p>
+      )}
+      {!deleteRunning && hint && <p className="mb-3 text-sm text-danger" role="status">{hint}</p>}
 
       {sort === "upload-time" ? (
-        <DocumentCards
-          documents={uploaded}
-          memberId={memberId}
-          onOpen={onOpen}
-          selectable={batchMode}
-          selectedIds={selectedIds}
-          onToggleSelect={toggleSelect}
-        />
+        // 空列表不渲染零长度的网格容器：删除在途时不该留下一个空壳。
+        uploaded.length > 0 ? (
+          <DocumentCards
+            documents={uploaded}
+            memberId={memberId}
+            onOpen={onOpen}
+            selectable={batchMode}
+            selectedIds={selectedIds}
+            onToggleSelect={toggleSelect}
+          />
+        ) : null
       ) : (
         <div className="space-y-5">
           {groups.map((group) => {
@@ -401,22 +452,10 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
       )}
 
       {/* 批量删除二次确认框：与 ConversationRow 的删除确认同款 Radix Dialog。
-          在途（deleteRunning）时禁止 Escape/点外侧关闭，避免删除循环中途被外部事件打断。 */}
-      <Dialog
-        open={confirmingDelete}
-        onOpenChange={(next) => {
-          if (!next && deleteRunning) return;
-          setConfirmingDelete(next);
-        }}
-      >
-        <DialogContent
-          onEscapeKeyDown={(event) => {
-            if (deleteRunning) event.preventDefault();
-          }}
-          onInteractOutside={(event) => {
-            if (deleteRunning) event.preventDefault();
-          }}
-        >
+          确认后立即关闭（卡片同步消失，不等请求落地）——原先「在途时禁止关闭」的
+          逻辑已成死代码：确认即关框，框内不再有在途态。 */}
+      <Dialog open={confirmingDelete} onOpenChange={setConfirmingDelete}>
+        <DialogContent>
           <DialogHeader>
             <DialogTitle className="text-brand">删除资料</DialogTitle>
             <DialogDescription>
@@ -424,16 +463,11 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={deleteRunning}
-              onClick={() => setConfirmingDelete(false)}
-            >
+            <Button type="button" variant="ghost" onClick={() => setConfirmingDelete(false)}>
               取消
             </Button>
-            <Button type="button" variant="destructive" disabled={deleteRunning} onClick={confirmDelete}>
-              {deleteRunning ? "删除中…" : "确认删除"}
+            <Button type="button" variant="destructive" onClick={confirmDelete}>
+              确认删除
             </Button>
           </DialogFooter>
         </DialogContent>

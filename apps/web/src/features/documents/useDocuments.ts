@@ -1,4 +1,12 @@
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+  type MutationFunctionContext,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
 import type { DocumentDetail, DocumentSummary } from "@medory/shared";
 import { api } from "@/lib/api";
 
@@ -12,10 +20,13 @@ export function documentQueryKey(memberId: string | undefined, docId: string | u
 }
 
 export function useDocuments(memberId: string | undefined) {
+  const pendingIds = new Set(usePendingBatchDeleteIds(memberId));
   return useQuery<DocumentSummary[]>({
     queryKey: documentsQueryKey(memberId),
     queryFn: () => api.get<DocumentSummary[]>(`/api/members/${memberId}/documents`),
     enabled: Boolean(memberId),
+    // select 只遮罩视图，GET/SSE 写入的服务端列表仍保存在原有成员 Query 中。
+    select: (documents) => documents.filter((document) => !pendingIds.has(document.id)),
   });
 }
 
@@ -59,6 +70,120 @@ export function useDeleteDocument(memberId: string | undefined) {
       // 详情整行移除（文档已不存在），列表与成员列表失效重取
       removeDeletedDocumentQuery(qc, memberId, docId);
       await invalidateDocumentQueries(qc, memberId);
+    },
+  });
+}
+
+export type BatchDeleteResult = { succeeded: string[]; failed: string[] };
+
+export function batchDeleteMutationKey(memberId: string | undefined) {
+  return ["batch-delete-documents", memberId] as const;
+}
+
+type BatchDeleteContext = {
+  memberId: string;
+  listQuery: Query | undefined;
+  previousList: DocumentSummary[] | undefined;
+};
+
+function batchDeleteMemberId(context: MutationFunctionContext): string {
+  const memberId = context.mutationKey?.[1];
+  if (typeof memberId !== "string" || !memberId) throw new Error("MEMBER_REQUIRED");
+  return memberId;
+}
+
+export function usePendingBatchDeleteIds(memberId: string | undefined): string[] {
+  const qc = useQueryClient();
+  const filters = {
+    mutationKey: batchDeleteMutationKey(memberId),
+    exact: true,
+    status: "pending" as const,
+  };
+  // 安装版 v5.101.4 仅在 cache 通知时重算 useMutationState 的 result；filters 的
+  // rerender 本身不会重算。它负责订阅，render 再按当前成员读取，切页即刻隔离。
+  useMutationState<string[]>({
+    filters,
+    select: (mutation) => (mutation.state.variables as string[] | undefined) ?? [],
+  });
+  const batches = qc.getMutationCache().findAll(filters);
+  return [...new Set(batches.flatMap((mutation) => (mutation.state.variables as string[] | undefined) ?? []))];
+}
+
+/** 成员级批量删除：六份并发、批间顺序；pending 遮罩跨组件挂载共享。 */
+export function useBatchDeleteDocuments(memberId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation<BatchDeleteResult, Error, string[], BatchDeleteContext>({
+    mutationKey: batchDeleteMutationKey(memberId),
+    retry: false,
+    mutationFn: async (documentIds, mutationContext) => {
+      const batchMemberId = batchDeleteMemberId(mutationContext);
+      const ids = [...new Set(documentIds)];
+      const result: BatchDeleteResult = { succeeded: [], failed: [] };
+      for (let offset = 0; offset < ids.length; offset += 6) {
+        const batch = ids.slice(offset, offset + 6);
+        const outcomes = await Promise.allSettled(batch.map(async (id) => {
+          await api.del(`/api/members/${batchMemberId}/documents/${id}`);
+        }));
+        outcomes.forEach((outcome, index) => {
+          result[outcome.status === "fulfilled" ? "succeeded" : "failed"].push(batch[index]);
+        });
+      }
+      return result;
+    },
+    onMutate: async (documentIds, mutationContext) => {
+      // callback context 的 key 固定在 execute 开始时，不随组件 rerender 改变。
+      const batchMemberId = batchDeleteMemberId(mutationContext);
+      if (documentIds.length === 0) return { memberId: batchMemberId, listQuery: undefined, previousList: undefined };
+      const listKey = documentsQueryKey(batchMemberId);
+      await qc.cancelQueries({ queryKey: listKey, exact: true });
+      const listQuery = qc.getQueryCache().find({ queryKey: listKey, exact: true });
+      const previousList = qc.getQueryData<DocumentSummary[]>(listKey);
+      const ids = new Set(documentIds);
+      qc.setQueryData<DocumentSummary[]>(listKey, (current) => current?.filter((row) => !ids.has(row.id)));
+      return { memberId: batchMemberId, listQuery, previousList };
+    },
+    onSettled: async (data, _error, documentIds, context) => {
+      if (!context || documentIds.length === 0) return;
+      const { memberId: batchMemberId, listQuery, previousList } = context;
+      const listKey = documentsQueryKey(batchMemberId);
+      const sameQuery = () => qc.getQueryCache().find({ queryKey: listKey, exact: true }) === listQuery;
+      // 认证清理销毁了旧 Query；同 key 的新对象也不是这一批的缓存，不能回填或结算它。
+      if (listQuery && !sameQuery()) return;
+      // 先 cancel：取消会恢复 GET 开始时的缓存，放在合并之后会复活已删除的旧行。
+      await qc.cancelQueries({ queryKey: listKey, exact: true });
+      if (listQuery && !sameQuery()) return;
+      const outcome = data ?? { succeeded: [], failed: [...new Set(documentIds)] };
+      for (const id of outcome.succeeded) removeDeletedDocumentQuery(qc, batchMemberId, id);
+      // 同成员的其他批次可能已成功删除同一 id（如预览弹窗单删与批量删并发）。
+      // execute() 在 onSettled 之后才 dispatch success，故本批次此刻仍是 pending，
+      // 只有「其他已成功批次」会落进 deletedElsewhere——旧批次的失败快照不得复活它们。
+      const deletedElsewhere = new Set<string>();
+      for (const mutation of qc.getMutationCache().findAll({
+        mutationKey: batchDeleteMutationKey(batchMemberId),
+        exact: true,
+        status: "success",
+      })) {
+        const succeeded = (mutation.state.data as BatchDeleteResult | undefined)?.succeeded ?? [];
+        for (const id of succeeded) deletedElsewhere.add(id);
+      }
+      if (listQuery && sameQuery()) {
+        const succeeded = new Set(outcome.succeeded);
+        const failed = new Set(outcome.failed);
+        qc.setQueryData<DocumentSummary[]>(listKey, (current) => {
+          if (!current) return current;
+          const merged = current.filter((row) => !succeeded.has(row.id) && !deletedElsewhere.has(row.id));
+          const existing = new Set(merged.map((row) => row.id));
+          for (const row of previousList ?? []) {
+            if (failed.has(row.id) && !existing.has(row.id) && !deletedElsewhere.has(row.id)) {
+              merged.push(row);
+              existing.add(row.id);
+            }
+          }
+          return merged;
+        });
+      }
+      // pending 保留到服务端真值重取结束；重取失败不是 DELETE 失败，更不能重放 DELETE。
+      await invalidateDocumentQueries(qc, batchMemberId).catch(() => undefined);
     },
   });
 }

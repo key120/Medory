@@ -6,21 +6,24 @@ import type { ReactNode } from "react";
 import type { DocumentSummary } from "@medory/shared";
 import { api } from "@/lib/api";
 import { DocumentGrid } from "./DocumentGrid";
+import { documentsQueryKey, useDocuments } from "./useDocuments";
 
 afterEach(() => cleanup());
 
 // 批量管理要用 useReparseDocument / useDeleteDocument / useBatchDownloadDocuments
 // 三个 mutation hooks，渲染必须包 QueryClientProvider（retry:false，防止挂起重试）。
 // 用 wrapper 选项而非直接包 JSX：这样 rerender(ui) 也会自动套上 Provider。
+// 返回 queryClient：批量删除的失效次数、成员级遮罩等断言要读同一个 client。
 function renderWithClient(ui: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(ui, {
+  const result = render(ui, {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     ),
   });
+  return { ...result, queryClient };
 }
 
 function doc(id: string, overrides: Partial<DocumentSummary> = {}): DocumentSummary {
@@ -48,6 +51,13 @@ const docs = [
   doc("doc-3", { created_at: 1, doc_date: null, institution: null, file_name: "c.jpg" }),
   doc("doc-4", { created_at: 5, doc_date: "2026-01-10", institution: "浙一医院", file_name: "d.jpg" }),
 ];
+
+// 真实列表版 Grid：props 来自生产的 useDocuments，验证与 query 缓存的联动。
+// 静态 props 的版本测不出「乐观移除后真值重取为空 → 普通空态」这条链路。
+function ListGrid({ memberId }: { memberId: string }) {
+  const { data = [] } = useDocuments(memberId);
+  return <DocumentGrid documents={data} memberId={memberId} onOpen={vi.fn()} />;
+}
 
 // 只取网格内卡片的文件名，按 DOM 顺序——不能用 getAllByRole("button")，
 // 那会把排序 segmented control 的按钮也算进去，索引全偏移。
@@ -323,7 +333,7 @@ describe("DocumentGrid", () => {
     expect(screen.getByText(/已选 1 份/)).toBeTruthy();
   });
 
-  it("批量删除弹二次确认，确认后逐个调 DELETE", async () => {
+  it("批量删除弹二次确认，确认后每份都发 DELETE 且立即关闭弹框", async () => {
     const user = userEvent.setup();
     renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
 
@@ -342,14 +352,50 @@ describe("DocumentGrid", () => {
     expect(delSpy).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "确认删除" }));
-    expect(delSpy).toHaveBeenCalledTimes(2);
+    // 并发而非串行：两个请求在都未落地时都已发出
+    await waitFor(() => expect(delSpy).toHaveBeenCalledTimes(2));
 
     // 成功：勾选被清空、无汇总提示、确认框关闭
-    expect(screen.queryByText(/已删除/)).toBeNull();
+    await waitFor(() => expect(screen.queryByText(/已删除/)).toBeNull());
     expect(screen.queryByText(/原件与解析结果将一并移除/)).toBeNull();
   });
 
-  it("批量删除部分失败：失败项保留勾选并汇总提示", async () => {
+  it("确认后卡片立即消失、勾选清空，不必等删除请求落地", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    // 两个 DELETE 都永不落地：卡片消失必须来自乐观移除，而非请求完成后的重取
+    const pending = new Map<string, { resolve: () => void; reject: (e: unknown) => void }>();
+    vi.spyOn(api, "del").mockImplementation((path: string) => {
+      const id = path.split("/").at(-1)!;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve: () => resolve({} as never), reject });
+      }) as Promise<never>;
+    });
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[1]);
+
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+
+    // 弹框立即关闭；两张卡立即消失（请求仍未落地）
+    await waitFor(() => expect(screen.queryByText(/原件与解析结果将一并移除/)).toBeNull());
+    await waitFor(() => expect(renderedNames()).toEqual(["b.jpg", "c.jpg"]));
+    expect(screen.getByText(/已选 0 份/)).toBeTruthy();
+    // 进行中提示为中性色，且不是失败红字
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("正在删除 2 份…");
+    expect(status.className).toContain("text-ink-soft");
+    expect(status.className).not.toContain("text-danger");
+
+    // 收尾：释放未落地的请求，避免用例泄漏
+    for (const request of pending.values()) request.resolve();
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+
+  it("批量删除部分失败：失败项回到列表、保留勾选并汇总提示", async () => {
     const user = userEvent.setup();
     renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
 
@@ -374,6 +420,135 @@ describe("DocumentGrid", () => {
     );
     expect(delSpy).toHaveBeenCalledTimes(3);
     expect(screen.getByText(/已选 2 份/)).toBeTruthy();
+  });
+
+  it("删除失败后重试只针对失败项", async () => {
+    const user = userEvent.setup();
+    // 走真实 useDocuments：成功项的移除与失败项的回插都由 query 缓存驱动，
+    // 静态 props 做不到——props 不会因删除而变。
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    queryClient.setQueryData(documentsQueryKey("member-1"), docs);
+
+    let failing = true;
+    // doc-1（a.jpg）成功，其余失败 ⇒ 失败项是 doc-4（d.jpg）
+    const delSpy = vi.spyOn(api, "del").mockImplementation(async (path: string) => {
+      if (failing && path.includes("doc-1")) return {} as never;
+      if (failing) throw new Error("HTTP 500");
+      return {} as never;
+    });
+    // 首次取数给完整列表；删除后的真值重取：doc-1 已删除，其余仍在
+    let getCount = 0;
+    vi.spyOn(api, "get").mockImplementation(async () => {
+      getCount += 1;
+      return getCount === 1 ? docs : docs.filter((row) => row.id !== "doc-1");
+    });
+
+    render(<ListGrid memberId="member-1" />, {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    // 默认按创建时间倒序：第 0、1 张卡是 d.jpg(doc-4)、a.jpg(doc-1)
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[1]);
+
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(screen.getByText(/已删除 1 份，1 份删除失败/)).toBeTruthy());
+    expect(delSpy).toHaveBeenCalledTimes(2);
+
+    // 失败项（doc-4 / d.jpg）回到列表且仍在勾选态；成功项（a.jpg）不再出现
+    await waitFor(() => expect(renderedNames()).not.toContain("a.jpg"));
+    expect(renderedNames()).toContain("d.jpg");
+    const checkedNames = [...screen.getAllByTestId("doc-grid")]
+      .flatMap((grid) => [...grid.querySelectorAll("article")])
+      .filter((card) => (card.querySelector('input[type="checkbox"]') as HTMLInputElement | null)?.checked)
+      .map((card) => card.querySelector("h3")?.textContent ?? "");
+    expect(checkedNames).toEqual(["d.jpg"]);
+
+    // 重试：只对失败项再发一次
+    failing = false;
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(delSpy).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.del).mock.calls.map(([path]) => path)).toEqual([
+      "/api/members/member-1/documents/doc-4",
+      "/api/members/member-1/documents/doc-1",
+      "/api/members/member-1/documents/doc-4",
+    ]);
+    await waitFor(() => expect(screen.getByText(/已选 0 份/)).toBeTruthy());
+  });
+
+  it("全选删除中仍显示进度提示，全部成功后恢复普通空态", async () => {
+    const user = userEvent.setup();
+    // props 必须来自真实 useDocuments：静态 props 在删除完成后会把卡片原样带回，
+    // 测不出「真值重取为空 → 回到普通空态」这条生产链路。
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    queryClient.setQueryData(documentsQueryKey("member-1"), docs);
+    const pending: Array<() => void> = [];
+    vi.spyOn(api, "del").mockImplementation(
+      () => new Promise((resolve) => { pending.push(() => resolve({} as never)); }) as Promise<never>
+    );
+    // 首次取数给完整列表；删除完成后的真值重取为空
+    let getCount = 0;
+    vi.spyOn(api, "get").mockImplementation(async () => {
+      getCount += 1;
+      return getCount === 1 ? docs : [];
+    });
+
+    render(<ListGrid memberId="member-1" />, {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+    // 等真实列表就绪再操作（缓存有数据但 query 首帧可能仍在取数）
+    await waitFor(() => expect(screen.getAllByTestId("doc-grid").length).toBeGreaterThan(0));
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    await user.click(screen.getByRole("checkbox", { name: "全选" }));
+    expect(screen.getByText(/已选 4 份/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+
+    // 卡片全没了，但进度提示仍在（不能被空态吞掉）
+    await waitFor(() => expect(screen.queryAllByTestId("doc-grid")).toHaveLength(0));
+    expect(screen.getByRole("status").textContent).toBe("正在删除 4 份…");
+    expect(screen.queryByText(/还没有医疗资料/)).toBeNull();
+
+    // 全部成功后才回到普通空态
+    for (const resolve of pending) resolve();
+    await waitFor(() => expect(screen.getByText(/还没有医疗资料/)).toBeTruthy());
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("删除在途时三个按钮互斥禁用", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    const pending: Array<() => void> = [];
+    vi.spyOn(api, "del").mockImplementation(
+      () => new Promise((resolve) => { pending.push(() => resolve({} as never)); }) as Promise<never>
+    );
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+
+    await waitFor(() => expect(screen.getByRole("status")).toBeTruthy());
+    expect((screen.getByRole("button", { name: "解析" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "下载" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "删除" }) as HTMLButtonElement).disabled).toBe(true);
+
+    for (const resolve of pending) resolve();
+    await waitFor(() => expect((screen.getByRole("button", { name: "删除" }) as HTMLButtonElement).disabled).toBe(false));
   });
 
   it("批量删除可取消：不请求、保留勾选", async () => {
@@ -677,5 +852,60 @@ describe("DocumentGrid 批量管理工具栏（2026-09-21 细化）", () => {
     const selectAll = screen.getByRole("checkbox", { name: "全选" }) as HTMLInputElement;
     expect(selectAll.checked).toBe(false);
     expect(selectAll.indeterminate).toBe(true);
+  });
+});
+
+// 真实列表联动：Grid 的 props 来自生产的 useDocuments，验证乐观移除
+// 与成员级遮罩在真实 query 缓存下协同，而不是只靠静态 props 自洽。
+describe("DocumentGrid 与真实文档列表联动", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("立即移除后在途重取的旧值不复活卡片，失败项最终回插", async () => {
+    const user = userEvent.setup();
+    const rows = [
+      doc("doc-1", { created_at: 3, file_name: "a.jpg" }),
+      doc("doc-2", { created_at: 2, file_name: "b.jpg" }),
+      doc("doc-3", { created_at: 1, file_name: "c.jpg" }),
+    ];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    queryClient.setQueryData(documentsQueryKey("member-1"), rows);
+
+    let deleteResolve: () => void = () => {};
+    let deleteReject: (e: unknown) => void = () => {};
+    vi.spyOn(api, "del").mockImplementation(
+      () => new Promise((resolve, reject) => { deleteResolve = () => resolve({} as never); deleteReject = reject; }) as Promise<never>
+    );
+    // 重取返回仍含已删项的旧值（服务端此刻尚未清理完）
+    vi.spyOn(api, "get").mockResolvedValue(rows);
+
+    render(<ListGrid memberId="member-1" />, {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await user.click(screen.getByRole("checkbox", { name: "批量管理" }));
+    await user.click(screen.getAllByRole("checkbox", { name: /选择/ })[0]);
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+
+    // 立即消失
+    await waitFor(() => expect(renderedNames()).toEqual(["b.jpg", "c.jpg"]));
+
+    // 在途重取把旧值写回缓存：视图仍不应复活已删卡片
+    await queryClient.invalidateQueries({ queryKey: documentsQueryKey("member-1"), exact: true });
+    await waitFor(() => expect(api.get).toHaveBeenCalled());
+    expect(renderedNames()).toEqual(["b.jpg", "c.jpg"]);
+
+    // 删除失败 → 卡片回到列表
+    deleteReject(new Error("HTTP 500"));
+    await waitFor(() => expect(screen.getByText(/已删除 0 份，1 份删除失败/)).toBeTruthy());
+    expect(renderedNames()).toEqual(["a.jpg", "b.jpg", "c.jpg"]);
+    void deleteResolve;
   });
 });
