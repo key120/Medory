@@ -384,11 +384,9 @@ describe("DocumentGrid", () => {
     await waitFor(() => expect(screen.queryByText(/原件与解析结果将一并移除/)).toBeNull());
     await waitFor(() => expect(renderedNames()).toEqual(["b.jpg", "c.jpg"]));
     expect(screen.getByText(/已选 0 份/)).toBeTruthy();
-    // 进行中提示为中性色，且不是失败红字
-    const status = screen.getByRole("status");
-    expect(status.textContent).toBe("正在删除 2 份…");
-    expect(status.className).toContain("text-ink-soft");
-    expect(status.className).not.toContain("text-danger");
+    // 进行中不显示任何「正在删除」文案（用户裁定去掉该提示），也没有失败红字
+    expect(screen.queryByText(/正在删除/)).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
 
     // 收尾：释放未落地的请求，避免用例泄漏
     for (const request of pending.values()) request.resolve();
@@ -483,7 +481,7 @@ describe("DocumentGrid", () => {
     await waitFor(() => expect(screen.getByText(/已选 0 份/)).toBeTruthy());
   });
 
-  it("全选删除中仍显示进度提示，全部成功后恢复普通空态", async () => {
+  it("全选删除中不显示进度文案也不被普通空态吞掉，全部成功后恢复普通空态", async () => {
     const user = userEvent.setup();
     // props 必须来自真实 useDocuments：静态 props 在删除完成后会把卡片原样带回，
     // 测不出「真值重取为空 → 回到普通空态」这条生产链路。
@@ -517,9 +515,10 @@ describe("DocumentGrid", () => {
     await user.click(screen.getByRole("button", { name: "删除" }));
     await user.click(screen.getByRole("button", { name: "确认删除" }));
 
-    // 卡片全没了，但进度提示仍在（不能被空态吞掉）
+    // 卡片全没了；删除在途时既不显示「正在删除」进度文案，
+    // 也不提前显示普通空态（列表为空但删除尚未落地，两种都不该出现）。
     await waitFor(() => expect(screen.queryAllByTestId("doc-grid")).toHaveLength(0));
-    expect(screen.getByRole("status").textContent).toBe("正在删除 4 份…");
+    expect(screen.queryByText(/正在删除/)).toBeNull();
     expect(screen.queryByText(/还没有医疗资料/)).toBeNull();
 
     // 全部成功后才回到普通空态
@@ -542,7 +541,9 @@ describe("DocumentGrid", () => {
     await user.click(screen.getByRole("button", { name: "删除" }));
     await user.click(screen.getByRole("button", { name: "确认删除" }));
 
-    await waitFor(() => expect(screen.getByRole("status")).toBeTruthy());
+    // 删除在途：不再有「正在删除」进度文案，但三按钮互斥禁用仍在生效
+    await waitFor(() => expect((screen.getByRole("button", { name: "删除" }) as HTMLButtonElement).disabled).toBe(true));
+    expect(screen.queryByText(/正在删除/)).toBeNull();
     expect((screen.getByRole("button", { name: "解析" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "下载" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "删除" }) as HTMLButtonElement).disabled).toBe(true);

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, type RenderResult } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -44,7 +44,7 @@ function Consumer() {
   );
 }
 
-function renderProvider() {
+function renderProvider(): RenderResult {
   const qc = new QueryClient();
   return render(
     <QueryClientProvider client={qc}>
@@ -104,7 +104,7 @@ describe("UploadProvider", () => {
     // 用 pending 起步：这是当前唯一「已上传但仍留在弹窗」的解析状态（processing 起已整行移除）。
     useDocumentsMock.mockReturnValue(docs("pending"));
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-    renderProvider();
+    const rendered = renderProvider();
     // 次序：先入队（弹窗关闭时），再打开查看。模态弹窗打开时点击弹窗外的按钮会被
     // Radix 判为"点击外部"而立即关闭弹窗，故 add 必须早于 open——队列状态与弹窗开合无关。
     await user.click(screen.getByText("add"));
@@ -115,11 +115,30 @@ describe("UploadProvider", () => {
 
     // 文档转 done → effect 调 removeItem → 行消失
     useDocumentsMock.mockReturnValue(docs("done"));
-    // 改 mock 返回值不会自行触发 provider 重渲；setOpen(true) 在弹窗已开时被 React 跳过，
-    // 故用 Escape 关闭再打开强制一次重渲，让移除 effect 观察到 done 状态并清掉该行。
-    await user.keyboard("{Escape}");
+    // 改 mock 返回值不会自行触发 provider 重渲；setOpen(true) 在弹窗已开时被 React 跳过。
+    // 有在途项时弹窗关不掉（新逻辑），改用卸载+重挂强制移除 effect 在 done 状态重跑，
+    // 再重新开弹窗验证行已消失。
+    rendered.unmount();
+    renderProvider();
     await user.click(screen.getByText("open"));
     await waitFor(() => expect(screen.queryByText("a.jpg")).toBeNull());
+  });
+
+  it("有等待项时，点右上角关闭 X 也不关闭弹窗", async () => {
+    // 回归锁定「上传弹窗不因选文件/内容变化被 Radix 自动关闭」：
+    // 队列有行（等待解析）时 Radix 的关闭出口（onOpenChange）被拦截，
+    // 点右上角 X 关不掉，只有行被解析终态摘干净后才允许关。
+    // 用 X 按钮而非 Escape/点外侧——jsdom 下 Radix 的 outside-click 与 keydown
+    // 判定不可靠，X 是 DOM 上真实可点的按钮，路径确定。
+    useDocumentsMock.mockReturnValue(docs("pending"));
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderProvider();
+    await user.click(screen.getByText("add"));
+    await user.click(screen.getByText("open"));
+    await waitFor(() => expect(screen.getByText("a.jpg")).toBeTruthy());
+    // 此刻行仍在（pending 留在弹窗）：点右上角 X 不该关掉弹窗
+    await user.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.getByText("a.jpg")).toBeTruthy();
   });
 
   it("再次打开弹窗不清空在途项（不再 reset）", async () => {

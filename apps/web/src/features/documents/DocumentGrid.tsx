@@ -300,8 +300,8 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
     }
   }
 
-  // 删除在途时列表可能已空（全部勾选并删除）。此时不能提前显示普通空态——
-  // 用户需要看到「正在删除 N 份…」，否则会以为资料凭空消失、删除没生效。
+  // 删除在途时列表可能已空（全部勾选并删除）。此时不显示普通空态：
+  // 卡片消失本身就是反馈，「还没有医疗资料」要在删除真正落地后才出现。
   if (visibleDocuments.length === 0 && !deleteRunning) {
     // 空态不套卡片边框：避免出现「空卡片里再套空卡片」的观感
     return (
@@ -385,14 +385,9 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
         )}
       </div>
 
-      {/* 进行中与结果分色：进行中是中性灰（不是错误），结果失败才是红字。
-          进行中提示必须在列表已空时也出现——否则用户看不到任何反馈。 */}
-      {deleteRunning && (
-        <p className="mb-3 text-sm text-ink-soft" role="status">
-          正在删除 {deleteBatch ? deleteBatch.ids.length : pendingDeleteIds.length} 份…
-        </p>
-      )}
-      {!deleteRunning && hint && <p className="mb-3 text-sm text-danger" role="status">{hint}</p>}
+      {/* 用户裁定不显示「正在删除 N 份…」进行中提示：确认删除后卡片即时消失已是
+          直观反馈，不再额外加一行。失败结果仍用红字提示。 */}
+      {hint && <p className="mb-3 text-sm text-danger" role="status">{hint}</p>}
 
       {sort === "upload-time" ? (
         // 空列表不渲染零长度的网格容器：删除在途时不该留下一个空壳。

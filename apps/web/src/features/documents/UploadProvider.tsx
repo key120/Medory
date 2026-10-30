@@ -59,7 +59,19 @@ export function UploadProvider({ memberId, children }: { memberId: string | unde
   return (
     <UploadContext.Provider value={value}>
       {children}
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog
+        open={open}
+        // 上传在途时挡住 Radix 的自动关闭：Escape / 点外侧 / 右上角 X。
+        // 历史缺陷：选完文件后队列项被 SSE 推进到终态、弹窗内容变化时，
+        // Radix 在「点外侧」的判定上偶发把文件选择器返回视为关闭事件，弹窗立即消失、
+        // 进度无从可见。在途拦截后这些路径都关不掉，用户必须显式点 X/取消或等上传完成。
+        // 遮罩判据用在途项而非 isUploading：第一个文件从 presign 到「准备中」入队之间
+        // 有一个没有 active 任务但文件已在途的窗口，isUploading 为 false 挡不住。
+        onOpenChange={(next) => {
+          if (!next && (queue.isUploading || queue.items.length > 0)) return;
+          setOpen(next);
+        }}
+      >
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>上传医疗资料</DialogTitle>
