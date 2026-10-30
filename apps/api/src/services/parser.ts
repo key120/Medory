@@ -113,7 +113,14 @@ function structureMessages(docType: DocType, content: string, hint?: RetryHint):
   if (hint?.kind === "schema") {
     retry = `\n上一次输出未通过 Zod 校验。请严格修正以下 issues 后重新输出完整 JSON object：\n${issueDetails(hint.issues)}`;
   } else if (hint?.kind === "json") {
-    retry = "\n上一次输出不是合法 JSON。请只输出一个可被 JSON.parse 解析的 JSON object，不要输出 code fence 或额外说明。";
+    // 与转录阶段的修正提示同一纪律（0441f8a）：只给编码规则，不回灌模型输出或原始异常；
+    // 结构化失败的输出可能带患者原文片段，更不允许进提示。
+    retry = [
+      "\n上一次输出不是合法 JSON。请重新输出完整且可被 JSON.parse 解析的 JSON object，不要输出 code fence 或额外说明。",
+      "重点检查字符串转义：",
+      String.raw`- 换行用 \n、双引号用 \"、原文反斜杠用 \\；解码后必须还原原文。`,
+      String.raw`- 数值、单位与 Markdown 中的 *、^、_ 无需额外转义，禁止 \*、\^、\_ 等非法 JSON 转义。`,
+    ].join("\n");
   }
   // kind === "call"：上一次是调用/网络异常，模型没收到过输出，不加任何修正提示
   return [

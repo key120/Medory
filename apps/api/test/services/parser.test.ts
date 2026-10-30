@@ -315,6 +315,82 @@ describe("parseDocument", () => {
     expect(fake.chatCalls[1].messages.map((message) => message.content).join("\n")).not.toContain("AQID");
   });
 
+  describe("structure JSON escape", () => {
+    function structureSystemText(fake: FakeLLMProvider, callIndex = 0): string {
+      const call = fake.chatCalls[callIndex];
+      if (!call) throw new Error(`no chat call #${callIndex}`);
+      const message = call.messages.find((item) => item.role === "system");
+      return message?.content ?? "";
+    }
+
+    it("首次结构化 prompt 声明字符串字段的 JSON 编码要求，防非法转义", async () => {
+      const fake = new FakeLLMProvider();
+      fake.visionResults.push(
+        JSON.stringify({ doc_type: "other", content_md: "白细胞 8.99 × 10^9/L" })
+      );
+      fake.chatResults.push(JSON.stringify({ payload: {}, facts: [] }));
+
+      await parseDocument(fake, imageInput);
+
+      const system = structureSystemText(fake, 0);
+      expect(system).toContain("JSON 编码要求");
+      expect(system).toContain("JSON.parse");
+      for (const escape of [String.raw`\n`, String.raw`\"`, String.raw`\\`]) {
+        expect(system).toContain(escape);
+      }
+    });
+
+    it("非法 JSON 后附编码修正提示，不回灌模型输出或原始异常", async () => {
+      const fake = new FakeLLMProvider();
+      const content = "备注 复查 3.5";
+      fake.visionResults.push(JSON.stringify({ doc_type: "other", content_md: content }));
+      fake.chatResults.push(
+        new SyntaxError("PRIVATE_ERROR_MARKER 模型输出中的患者信息"),
+        JSON.stringify({ payload: {}, facts: [] })
+      );
+
+      const result = await parseDocument(fake, imageInput);
+
+      expect(result.status).toBe("done");
+      expect(fake.chatCalls).toHaveLength(2);
+      const system = structureSystemText(fake, 1);
+      expect(system).toContain("上一次输出不是合法 JSON");
+      // 修正提示给出编码规则（与首次 prompt 同一纪律）
+      for (const escape of [String.raw`\n`, String.raw`\"`, String.raw`\\`]) {
+        expect(system).toContain(escape);
+      }
+      // 不回灌：原始异常消息与患者原文片段都不进提示
+      expect(system).not.toContain("PRIVATE_ERROR_MARKER");
+      expect(system).not.toContain("患者信息");
+    });
+
+    it("schema 失败与调用失败的提示不附编码修正（各自语义保持原样）", async () => {
+      const fakeSchema = new FakeLLMProvider();
+      // lab_report 的 payload schema 校验 items 为数组 → 触发 schema 失败分支
+      fakeSchema.visionResults.push(
+        JSON.stringify({ doc_type: "lab_report", content_md: "空腹血糖 8.9", doc_date: "2026-03-14" })
+      );
+      fakeSchema.chatResults.push(
+        JSON.stringify({ payload: { items: "不是数组" }, facts: [] }),
+        JSON.stringify({ payload: { items: [] }, facts: [] })
+      );
+      await parseDocument(fakeSchema, imageInput);
+      expect(fakeSchema.chatCalls).toHaveLength(2);
+      const schemaSystem = structureSystemText(fakeSchema, 1);
+      expect(schemaSystem).toContain("上一次输出未通过 Zod 校验");
+      expect(schemaSystem).not.toContain("上一次输出不是合法 JSON");
+
+      const fakeCall = new FakeLLMProvider();
+      fakeCall.visionResults.push(JSON.stringify({ doc_type: "other", content_md: "文本" }));
+      fakeCall.chatResults.push(new Error("LLM_HTTP_503"), JSON.stringify({ payload: {}, facts: [] }));
+      await parseDocument(fakeCall, imageInput);
+      expect(fakeCall.chatCalls).toHaveLength(2);
+      // 调用失败：重试请求必须与首次逐字一致（模型没产出过输出，不该谎称 JSON 错误）
+      const firstMessages = fakeCall.chatCalls[0]!.messages;
+      expect(fakeCall.chatCalls[1]!.messages).toEqual(firstMessages);
+    });
+  });
+
   it("单条畸形 fact 不连坐 payload 与同轮合法 fact", async () => {
     const fake = new FakeLLMProvider();
     const content = "空腹血糖 8.9\n总胆固醇 5.2";

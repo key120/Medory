@@ -19,5 +19,9 @@ export function buildStructurePrompt(docType: DocType): string {
     "- 每条 fact 必须有 source_quote，逐字引用全文中的原始出处，不得杜撰。",
     "- 无法确定的字段用 null，不要臆测。",
     "- 只依据给定全文，不得补充文中不存在的信息。",
+    "JSON 编码要求（与转录阶段同一纪律，2026-10-30 起结构化环节也适用）：",
+    String.raw`- 所有字符串字段（source_quote / value_text 等）：换行用 \n、双引号用 \"、原文反斜杠用 \\；JSON.parse 解码后必须还原原文。`,
+    String.raw`- 数值、单位、Markdown 中的 *、^、_ 无需额外转义，禁止 \*、\^、\_ 等非法 JSON 转义。`,
+    "- 输出前确认完整 JSON object 可被 JSON.parse 解析，payload 与 facts 均不得截断。",
   ].join("\n");
 }
