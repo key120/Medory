@@ -103,7 +103,12 @@ AI_GATEWAY_ID = "medory"
 # delta.content（见 openai-compatible.ts），思考帧被静默跳过是对的；但若上游把**最终答案**
 # 也放进 reasoning_content 而 content 为空，流式会零 token → LLM_STREAM_INVALID 或空回答。
 # 换任何 thinking 型模型都要专门验这一条。
-CHAT_MODEL = "gemini-3.8-flash-thinking"
+# 2026-10-30：用户指定换为 gemini-3.8-flash（非 thinking 型），动机是 thinking 型
+# （gemini-3.8-flash-thinking）在结构化环节反复产出非法 JSON 转义（STRUCTURE_JSON_INVALID，
+# 提示词加固无效，2026-10-30 实测成员3 三份图片 reparse 三次均 partial）。非 thinking 型
+# 遵从 system prompt 的纪律与 0441f8a 的 JSON 编码约束才可能生效。**待部署后 reparse
+# 验证：三份图片应翻为 done / parse_error=null。**
+CHAT_MODEL = "gemini-3.8-flash"
 # 2026-09-07～09-24：chat 模型连续试换中——deepseek-v4-flash（原基线，线上可用）→
 # claude-haiku-4-5-20251001-thinking（线上验证可用）→ gemini-3.8-flash（已部署但未测）→
 # deepseek-v4-flash-0731（线上长期可用，2026-09-21 及以前一直产出带引用的回答）→
