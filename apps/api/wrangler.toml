@@ -42,9 +42,11 @@ bucket_name = "medory-files"
 # 规格 9.1 把 dimensions / metric 写进了 toml，那是笔误——这两个是
 # **创建索引时**的属性，用 CLI 指定（见 Step 6）。
 # remote = true：Vectorize 没有本地模拟，本地 dev 必须连远程索引。
+# 2026-10-30：从 1536 维（text-embedding-3-small）切换到 1024 维（BAAI/bge-m3）
+# 对应 wrangler vectorize create medory-chunks-1024 --dimensions=1024 --metric=cosine
 [[vectorize]]
 binding = "VECTORIZE"
-index_name = "medory-chunks"
+index_name = "medory-chunks-1024"
 remote = true
 
 [[queues.producers]]
@@ -59,8 +61,9 @@ max_retries = 3             # 规格 4.5
 max_concurrency = 3         # 限制并发防外部模型 rate limit（本地会被忽略）
 dead_letter_queue = "medory-parse-dlq"
 
-# Workers AI：embedding 的免外部 key 兜底（@cf/baai/bge-m3，1024 维）
-# AI 永远远程执行，remote = false 会直接报错。
+# Workers AI：binding 保留。2026-10-30 起 embedding 走 SiliconFlow 的 BAAI/bge-m3
+# （OpenAI 兼容 API + EMBED_GATEWAY_BASE_URL，见下方 vars），@cf/ 前缀的分支不再被使用，
+# 但 gatewayId 仍为 embed 的 OpenAI 路径配置所必需，且 env.AI 绑定本身无害保留。
 [ai]
 binding = "AI"
 remote = true
@@ -86,8 +89,11 @@ ENVIRONMENT = "production"
 # 拦掉全部 Workers 出口流量（详见 CLAUDE.md 的 429 段落），与我们自身速率无关。
 CHAT_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
 VISION_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
-# Embed 使用独立的 OpenAI-compatible embedding 平台；adapter 会在此 base URL 后追加 /embeddings
-EMBED_GATEWAY_BASE_URL = "https://api.uiuihao.com/v1"
+# 2026-10-30：用户指定切换到 SiliconFlow 的 BAAI/bge-m3（1024 维）。
+# Base URL 从 uiuihao 改为 api.siliconflow.cn，模型名从 text-embedding-3-small（1536 维）
+# 改为 BAAI/bge-m3（1024 维）。API Key 走 EMBED_API_KEY secret（已单独设置）。
+# 向量索引同步从 1536 维重建为 1024 维（见上面 [[vectorize]] 的 index_name 变更）。
+EMBED_GATEWAY_BASE_URL = "https://api.siliconflow.cn/v1"
 # AI Gateway 路由 id（embed 调用读 env.AI_GATEWAY_ID）
 AI_GATEWAY_ID = "medory"
 # 2026-10-27：用户指定换为 gemini-3.8-flash-thinking（thinking 型）。
@@ -120,6 +126,9 @@ CHAT_MODEL = "gemini-3.8-flash-thinking"
 # 数值（6.1 / mmol/L / 参考区间 / 日期）且遵从 response_format:json_object。
 # gemini-2.5-flash-lite 此前的线上实测结论：可用。
 VISION_MODEL = "gemini-3.5-flash-lite"
-EMBED_MODEL = "text-embedding-3-small"
+# 2026-10-30：用户指定 embedding 切换到 SiliconFlow 的 BAAI/bge-m3（1024 维），
+# 与向量索引维度一致。旧模型 text-embedding-3-small 是 1536 维、线上旧索引
+# medory-chunks 已按 1536 维建成，故同步重建新索引 medory-chunks-1024（见上 [[vectorize]]）。
+EMBED_MODEL = "BAAI/bge-m3"
 R2_ACCOUNT_ID = "6d91883f86c7acfaabcb1890b73e3d8d"
 R2_BUCKET_NAME = "medory-files"
