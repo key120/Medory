@@ -43,10 +43,9 @@ export function DocumentPreviewDialog({
   const fileUrl = `/api/members/${memberId}/documents/${document.id}/file`;
   const isImage = document.mime_type.startsWith("image/");
   const status = detail?.parse_status ?? document.parse_status;
-  // 「重新解析」按钮**始终显示**；是否可点由 reparseAllowed 决定：三种终态（failed/partial/done）
-  // 允许（后端 reparse 接受这三态）；pending/processing/deleting 是进行中/过渡态，后端会 409，
-  // 故按钮禁用（灰显）而非隐藏——让用户看得到入口、也知道当前不能点。
-  const reparseAllowed = status === "failed" || status === "partial" || status === "done";
+  // 许可由服务端判定，包含已超时的 processing；旧响应仍按三个终态回落，不猜创建时间。
+  const reparseAllowed = detail?.reparse_allowed ?? (status === "failed" || status === "partial" || status === "done");
+  const parseTimedOut = status === "processing" && detail?.reparse_allowed === true;
   const parseError = detail?.parse_error ?? document.parse_error;
 
   async function handleDelete() {
@@ -133,6 +132,11 @@ export function DocumentPreviewDialog({
                 <Meta label="就诊人" value={detail?.patient_name ?? "—"} />
               </dl>
 
+              {parseTimedOut && (
+                <p role="note" className="rounded-card bg-black/5 p-3 text-sm text-ink-soft">
+                  解析已超时，可重新解析
+                </p>
+              )}
               {status === "partial" && (
                 <p role="note" className="rounded-card bg-amber-50 p-3 text-sm text-amber-900">
                   全文已保存，问答与检索均可正常使用；如需补全，可重新解析，或换一张更清晰的照片重新上传。
@@ -159,7 +163,7 @@ export function DocumentPreviewDialog({
                 </div>
               )}
 
-              {!detail?.content_md && status !== "failed" && (
+              {!detail?.content_md && status !== "failed" && !parseTimedOut && (
                 <p className="flex items-center gap-2 text-sm text-ink-soft">
                   <FileText className="h-4 w-4" aria-hidden />
                   正在解析，稍后可查看全文
@@ -189,7 +193,7 @@ export function DocumentPreviewDialog({
                 </div>
               ) : (
                 <div className="flex items-center gap-2">
-                  {/* 始终渲染：解析中/待解析等状态下 disabled 灰显，而不是消失 */}
+                  {/* 始终渲染：未获服务端恢复许可的进行中状态下禁用，而不是消失。 */}
                   <Button
                     variant="outline"
                     onClick={handleReparse}

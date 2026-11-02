@@ -3,7 +3,7 @@ import type { LLMProvider } from "./services/llm/types";
 import type { VectorIndex } from "./services/vector-index";
 import { MAX_FILE_BYTES } from "@medory/shared";
 import { createLLMProvider } from "./services/llm/config";
-import { computeSha256Hex } from "./services/storage";
+import { buildR2Key, computeSha256Hex, presignGet } from "./services/storage";
 import { extractPdfText } from "./services/pdf";
 import { ParseError, parseDocument, type ParseInput, type ParseStage } from "./services/parser";
 import { indexParsedDocument } from "./services/indexer";
@@ -35,6 +35,8 @@ export interface QueueDeps {
   bucket: R2Bucket;
   index: VectorIndex;
   provider: LLMProvider;
+  /** 生产图片走短时签名 URL，避免 base64/大 JSON 的 CPU 开销；离线调用可保留字节路径。 */
+  getImageUrl?: (key: string) => Promise<string>;
   /** 仅接收稳定错误码和文档元数据；不得记录原始异常、模型响应或文档内容。 */
   logger?: (entry: QueueDiagnostic) => void;
   /** 测试注入点：在 indexer 完成、finalize CAS 之前触发，用于驱动删除竞态补偿路径。 */
@@ -86,11 +88,11 @@ export async function processDocument(deps: QueueDeps, message: ParseMessage): P
   const claimed = await db
     .prepare(
       `UPDATE documents
-       SET parse_attempts = parse_attempts + 1, parse_error = NULL, parse_claimed = 1
+       SET parse_attempts = parse_attempts + 1, parse_error = NULL, parse_claimed = 1, parse_started_at = ?
        WHERE id = ? AND member_id = ? AND user_id = ? AND parse_status = 'processing'
          AND parse_generation = ? AND deletion_requested = 0 AND parse_claimed = 0`
     )
-    .bind(message.document_id, message.member_id, message.user_id, message.parse_generation)
+    .bind(Date.now(), message.document_id, message.member_id, message.user_id, message.parse_generation)
     .run();
   if (claimed.meta.changes !== 1) {
     await classifyClaimFailure(db, message);
@@ -107,6 +109,9 @@ export async function processDocument(deps: QueueDeps, message: ParseMessage): P
     .bind(message.document_id, message.member_id, message.user_id, message.user_id)
     .first<DocRow>();
   if (!doc) throw new ParseError("CROSS_MEMBER_MESSAGE", "文档归属校验失败");
+  if (doc.r2_key !== buildR2Key(message.user_id, message.member_id, message.document_id, doc.mime_type)) {
+    throw new ParseError("R2_KEY_MISMATCH", "原件路径与文档归属不符");
+  }
 
   // 3) 取 R2 原件。**读 body 前先按元数据校验**（P1 修复：complete 校验通过后，
   //    对象仍可能被有效期内的同一 presigned PUT 覆盖——签名校验头挡新上传，但已签出
@@ -127,6 +132,15 @@ export async function processDocument(deps: QueueDeps, message: ParseMessage): P
 
   // 4) 解析：图片直接 vision；PDF 抽文本层，不足则 parseDocument 抛 SCANNED_PDF_UNSUPPORTED。
   const input: ParseInput = { bytes, mimeType: doc.mime_type };
+  if (doc.mime_type.startsWith("image/") && deps.getImageUrl) {
+    try {
+      const url = await deps.getImageUrl(doc.r2_key);
+      if (!url) throw new Error();
+      input.imageUrl = url;
+    } catch {
+      throw new ParseError("IMAGE_URL_SIGN_FAILED", "原件读取授权失败", undefined, "transcription");
+    }
+  }
   if (doc.mime_type === "application/pdf") {
     try {
       const extracted = await extractPdfText(bytes);
@@ -160,7 +174,7 @@ export async function processDocument(deps: QueueDeps, message: ParseMessage): P
     .prepare(
       `UPDATE documents SET
          doc_type = ?, doc_date = ?, institution = ?, department = ?, patient_name = ?, summary = ?,
-         content_md = ?, payload = ?, parse_status = ?, parse_error = ?, parse_claimed = 0
+         content_md = ?, payload = ?, parse_status = ?, parse_error = ?, parse_claimed = 0, parse_started_at = NULL
        WHERE id = ? AND member_id = ? AND user_id = ?
          AND parse_generation = ? AND deletion_requested = 0 AND parse_status = 'processing'`
     )
@@ -235,7 +249,7 @@ async function logDiagnostic(deps: QueueDeps, message: ParseMessage, error: unkn
 async function markFailed(db: D1Database, message: ParseMessage, error: unknown): Promise<void> {
   await db
     .prepare(
-      `UPDATE documents SET parse_status = 'failed', parse_error = ?, parse_claimed = 0
+      `UPDATE documents SET parse_status = 'failed', parse_error = ?, parse_claimed = 0, parse_started_at = NULL
        WHERE id = ? AND member_id = ? AND user_id = ? AND parse_generation = ?
          AND deletion_requested = 0 AND parse_status = 'processing'`
     )
@@ -300,6 +314,7 @@ export function handleParseQueue(
     bucket: env.BUCKET,
     index: env.VECTORIZE as unknown as VectorIndex,
     provider: createLLMProvider(env),
+    getImageUrl: (key) => presignGet(env, key),
     logger: (entry) => console.warn("medory-parse diagnostic", entry),
   };
   return handleParseBatch(batch, deps, ctx);

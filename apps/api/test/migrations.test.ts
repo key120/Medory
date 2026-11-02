@@ -123,6 +123,18 @@ describe("迁移 0003", () => {
   });
 });
 
+describe("迁移 0005", () => {
+  it("新增可空解析开始时间，不用文档创建时间伪造旧任务认领时间", async () => {
+    const { results } = await env.DB.prepare("PRAGMA table_info(documents)").all<{ name: string; type: string; notnull: number }>();
+    expect(results.find((column) => column.name === "parse_started_at")).toMatchObject({ type: "INTEGER", notnull: 0 });
+    const { userId, memberId } = await seedUserAndMember();
+    await insertDoc("legacy", memberId, userId, "e".repeat(64));
+    await env.DB.prepare("UPDATE documents SET parse_status='processing',parse_claimed=1 WHERE id='legacy'").run();
+    const row = await env.DB.prepare("SELECT parse_started_at FROM documents WHERE id='legacy'").first<{ parse_started_at: number | null }>();
+    expect(row).toEqual({ parse_started_at: null });
+  });
+});
+
 async function insertConversation(
   id: string,
   memberId: string,

@@ -139,6 +139,8 @@ export interface DocumentFact {
 }
 
 export interface DocumentDetail extends DocumentSummary {
+  /** 服务端计算的重解析许可，含已超时的 processing；可选以兼容旧响应。 */
+  reparse_allowed?: boolean;
   patient_name: string | null;
   content_md: string | null;
   /** 按 doc_type 动态；消费端用 docTypePayloadSchemas[doc_type] 窄化 */

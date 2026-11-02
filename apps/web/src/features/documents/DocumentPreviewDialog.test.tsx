@@ -163,6 +163,33 @@ describe("DocumentPreviewDialog", () => {
     expect(btn.disabled).toBe(true);
   });
 
+  it("服务端允许的超时 processing 显示恢复提示并可重新解析", async () => {
+    const user = userEvent.setup();
+    setDetail(detail({ parse_status: "processing", content_md: null, reparse_allowed: true }));
+    renderDialog(summary({ parse_status: "processing" }));
+
+    expect(screen.getByRole("note").textContent).toContain("解析已超时，可重新解析");
+    expect(screen.queryByText("正在解析，稍后可查看全文")).toBeNull();
+    const button = screen.getByRole("button", { name: "重新解析" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    await user.click(button);
+    expect(reparseMutate).toHaveBeenCalledTimes(1);
+    expect(reparseMutate).toHaveBeenCalledWith("doc-1");
+  });
+
+  it("很早创建的文档也不能绕过服务端对活跃 processing 的拒绝", () => {
+    setDetail(detail({ parse_status: "processing", content_md: null, reparse_allowed: false, created_at: 1 }));
+    renderDialog(summary({ parse_status: "done", created_at: 1 }));
+    expect((screen.getByRole("button", { name: "重新解析" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText("解析已超时，可重新解析")).toBeNull();
+  });
+
+  it.each(["done", "partial", "failed"] as const)("%s 显式许可为 false 时不使用旧状态放行", (status) => {
+    setDetail(detail({ parse_status: status, reparse_allowed: false }));
+    renderDialog(summary({ parse_status: status }));
+    expect((screen.getByRole("button", { name: "重新解析" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("pending 时重新解析按钮同样可见但禁用", () => {
     setDetail(detail({ parse_status: "pending", content_md: null }));
     renderDialog(summary({ parse_status: "pending" }));

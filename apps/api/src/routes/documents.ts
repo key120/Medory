@@ -29,6 +29,7 @@ import {
 } from "../services/storage";
 import { requireMemberAccess } from "../middleware/require-member-access";
 import { requireDocumentAccess } from "../middleware/require-document-access";
+import { canReparseDocument, PARSE_RECOVERY_TIMEOUT_MS, type ParseRecoveryState } from "../services/parse-recovery";
 
 export const documents = new Hono<AppEnv>();
 
@@ -298,11 +299,11 @@ documents.post("/:docId/complete", requireMemberAccess, requireDocumentAccess, a
 
   const claimed = await c.env.DB.prepare(
     `UPDATE documents
-     SET parse_status='processing', parse_error=NULL, parse_generation=parse_generation+1
+     SET parse_status='processing', parse_error=NULL, parse_generation=parse_generation+1, parse_started_at=?
      WHERE id=? AND member_id=? AND user_id=? AND parse_status='pending' AND deletion_requested=0
      RETURNING parse_generation`
   )
-    .bind(documentId, memberId, userId)
+    .bind(Date.now(), documentId, memberId, userId)
     .first<{ parse_generation: number }>();
   if (!claimed) {
     const current = await c.env.DB.prepare(
@@ -324,7 +325,7 @@ documents.post("/:docId/complete", requireMemberAccess, requireDocumentAccess, a
     });
   } catch (error) {
     await c.env.DB.prepare(
-      "UPDATE documents SET parse_status='pending', parse_error=? WHERE id=? AND member_id=? AND user_id=? AND parse_status='processing' AND parse_generation=?"
+      "UPDATE documents SET parse_status='pending', parse_error=?, parse_started_at=NULL WHERE id=? AND member_id=? AND user_id=? AND parse_status='processing' AND parse_generation=? AND parse_claimed=0"
     )
       .bind("QUEUE_SEND_FAILED", documentId, memberId, userId, claimed.parse_generation)
       .run();
@@ -444,12 +445,12 @@ documents.post("/download", requireMemberAccess, async (c) => {
 // ---- 详情：概要 + 全文 + payload + facts ----
 documents.get("/:docId", requireMemberAccess, requireDocumentAccess, async (c) => {
   const row = await c.env.DB.prepare(
-    `SELECT ${DOC_SELECT}, patient_name, content_md, payload
+    `SELECT ${DOC_SELECT}, patient_name, content_md, payload, parse_started_at, deletion_requested
      FROM documents WHERE id = ? AND member_id = ? AND user_id = ?`
   )
     .bind(c.get("docId"), c.get("memberId"), c.get("userId"))
     .first<
-      DocumentRow & {
+      DocumentRow & ParseRecoveryState & {
         patient_name: string | null;
         content_md: string | null;
         payload: string | null;
@@ -463,9 +464,11 @@ documents.get("/:docId", requireMemberAccess, requireDocumentAccess, async (c) =
   )
     .bind(c.get("docId"), c.get("memberId"))
     .all<DocumentFact>();
+  const { parse_started_at, deletion_requested, ...detailRow } = row;
   return c.json(
     {
-      ...rowToSummary(row),
+      ...rowToSummary(detailRow),
+      reparse_allowed: canReparseDocument({ parse_status: row.parse_status, parse_started_at, deletion_requested }, Date.now()),
       patient_name: row.patient_name,
       content_md: row.content_md,
       payload: row.payload ? JSON.parse(row.payload) : {},
@@ -564,28 +567,31 @@ documents.get("/:docId/thumb", requireMemberAccess, requireDocumentAccess, async
   return c.redirect(await presignGet(c.env, row.r2_key), 302);
 });
 
-// ---- reparse：failed/partial/done 均可重解析（done 用于批量重解析），原子占用后入队 ----
+// ---- reparse：三个终态或已超时 processing 可重解析；许可由服务端时间与 CAS 决定 ----
 documents.post("/:docId/reparse", requireMemberAccess, requireDocumentAccess, async (c) => {
   const documentId = c.get("docId");
   const memberId = c.get("memberId");
   const userId = c.get("userId");
   const row = await c.env.DB.prepare(
-    "SELECT parse_status FROM documents WHERE id = ? AND member_id = ? AND user_id = ?"
+    "SELECT parse_status, parse_started_at, deletion_requested, parse_generation FROM documents WHERE id = ? AND member_id = ? AND user_id = ?"
   )
     .bind(documentId, memberId, userId)
-    .first<{ parse_status: ParseStatus }>();
+    .first<ParseRecoveryState & { parse_generation: number }>();
   if (!row) return c.json({ error: "NOT_FOUND" }, 404);
-  if (row.parse_status !== "failed" && row.parse_status !== "partial" && row.parse_status !== "done") {
-    return c.json({ error: "REPARSE_NOT_ALLOWED" }, 409);
-  }
+  const now = Date.now();
+  if (!canReparseDocument(row, now)) return c.json({ error: "REPARSE_NOT_ALLOWED" }, 409);
+
+  // 必须在 UPDATE 重验时间：SELECT 后旧排队消息可能刚被 claim，不能抢占活跃 consumer。
   const claimed = await c.env.DB.prepare(
     `UPDATE documents
-     SET parse_status = 'processing', parse_error = NULL, parse_generation=parse_generation+1
-     WHERE id = ? AND member_id = ? AND user_id = ?
-       AND parse_status IN ('failed', 'partial', 'done') AND deletion_requested=0
+     SET parse_status = 'processing', parse_error = NULL, parse_generation=parse_generation+1,
+         parse_claimed=0, parse_started_at=?
+     WHERE id = ? AND member_id = ? AND user_id = ? AND deletion_requested=0 AND parse_generation=?
+       AND (parse_status IN ('failed', 'partial', 'done')
+         OR (parse_status='processing' AND parse_started_at >= 0 AND parse_started_at <= ?))
      RETURNING parse_generation`
   )
-    .bind(documentId, memberId, userId)
+    .bind(now, documentId, memberId, userId, row.parse_generation, now - PARSE_RECOVERY_TIMEOUT_MS)
     .first<{ parse_generation: number }>();
   if (!claimed) return c.json({ error: "REPARSE_ALREADY_QUEUED" }, 409);
   try {
@@ -596,10 +602,15 @@ documents.post("/:docId/reparse", requireMemberAccess, requireDocumentAccess, as
       parse_generation: claimed.parse_generation,
     });
   } catch (error) {
+    // 过期任务恢复入队失败后保留可重试 failed，而非恢复一个无人处理的 processing。
+    // 若发送确认丢失但 consumer 已认领，则保留它的实际状态/时钟，不抢占在途任务。
     await c.env.DB.prepare(
-      "UPDATE documents SET parse_status = ?, parse_error = ? WHERE id = ? AND member_id = ? AND user_id = ? AND parse_generation = ?"
+      `UPDATE documents SET parse_status = ?, parse_error = ?, parse_claimed=0, parse_started_at=NULL
+       WHERE id = ? AND member_id = ? AND user_id = ? AND parse_generation = ?
+         AND parse_status='processing' AND parse_claimed=0 AND deletion_requested=0`
     )
-      .bind(row.parse_status, "QUEUE_SEND_FAILED", documentId, memberId, userId, claimed.parse_generation)
+      .bind(row.parse_status === "processing" ? "failed" : row.parse_status,
+        "QUEUE_SEND_FAILED", documentId, memberId, userId, claimed.parse_generation)
       .run();
     throw error;
   }

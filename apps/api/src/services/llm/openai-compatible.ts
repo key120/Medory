@@ -178,7 +178,18 @@ export class OpenAICompatibleProvider implements LLMProvider {
   }
 
   async vision(input: VisionInput): Promise<string> {
-    const dataUrl = `data:${input.mimeType};base64,${arrayBufferToBase64(input.bytes)}`;
+    let imageUrl: string;
+    if (input.url !== undefined) {
+      // URL 由服务端校验原件后签发；不编码图片，也不把短期凭证带进错误信息。
+      try {
+        if (new URL(input.url).protocol !== "https:") throw new Error();
+      } catch {
+        throw new Error("VISION_URL_INVALID");
+      }
+      imageUrl = input.url;
+    } else {
+      imageUrl = `data:${input.mimeType};base64,${arrayBufferToBase64(input.bytes)}`;
+    }
     const body = {
       model: this.config.vision.model,
       // 与 chat 一致：协议层强约束纯 JSON 输出。仅靠 prompt 文字要求时，视觉模型
@@ -189,7 +200,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
           role: "user",
           content: [
             { type: "text", text: input.prompt },
-            { type: "image_url", image_url: { url: dataUrl } },
+            { type: "image_url", image_url: { url: imageUrl } },
           ],
         },
       ],

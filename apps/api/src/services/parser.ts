@@ -47,6 +47,8 @@ export interface ParseInput {
   bytes: ArrayBuffer;
   mimeType: string;
   extractedPdfText?: string | null;
+  /** 仅由服务端在归属、大小及哈希校验后签发，不接受客户端自报。 */
+  imageUrl?: string;
 }
 
 export interface ProcessedFact extends ExtractedFact {
@@ -143,8 +145,9 @@ async function transcribeImage(provider: LLMProvider, input: ParseInput): Promis
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const raw = await provider.vision({
-        bytes: input.bytes,
-        mimeType: input.mimeType,
+        ...(input.imageUrl !== undefined
+          ? { url: input.imageUrl }
+          : { bytes: input.bytes, mimeType: input.mimeType }),
         prompt: `${buildTranscribePrompt()}${retryHint}`,
       });
       const parsed = transcribeResultSchema.safeParse(safeJsonParse(raw));

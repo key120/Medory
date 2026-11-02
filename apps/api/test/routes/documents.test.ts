@@ -42,7 +42,7 @@ async function presign(
 async function rowById(id: string) {
   return env.DB.prepare(
     `SELECT id, member_id, user_id, r2_key, size_bytes, sha256, parse_status, parse_error,
-            parse_generation, parse_claimed, deletion_requested
+            parse_generation, parse_claimed, deletion_requested, parse_started_at
      FROM documents WHERE id = ?`
   )
     .bind(id)
@@ -58,6 +58,7 @@ async function rowById(id: string) {
       parse_generation: number;
       parse_claimed: number;
       deletion_requested: number;
+      parse_started_at: number | null;
     }>();
 }
 
@@ -793,6 +794,177 @@ describe("reparse", () => {
     );
     expect(res.status).toBe(409);
     expect(sendSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("parse recovery", () => {
+  const NOW = 1_800_000_000_000;
+  const TIMEOUT = 20 * 60 * 1000;
+
+  beforeEach(() => {
+    // 在注册/JWT 签发前固定服务器时间，不依赖客户端提交的时钟。
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+  });
+
+  async function seed(status: string, startedAt: number | null, deletionRequested = 0) {
+    const u = await registerUser(app, env, "recovery@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "恢复档案");
+    const doc = await seedPendingDocument(env, u.userId, m, "recovery-doc", "f".repeat(64));
+    await env.DB.prepare("UPDATE documents SET parse_status=?,parse_started_at=?,parse_generation=7,parse_claimed=?,deletion_requested=? WHERE id=?")
+      .bind(status, startedAt, status === "processing" ? 1 : 0, deletionRequested, doc.id).run();
+    return { u, m, doc };
+  }
+
+  it.each([
+    ["boundary", "processing", NOW - TIMEOUT, 0, true],
+    ["expired", "processing", NOW - TIMEOUT - 1, 0, true],
+    ["active", "processing", NOW - TIMEOUT + 1, 0, false],
+    ["legacy", "processing", null, 0, false],
+    ["future", "processing", NOW + 1, 0, false],
+    ["negative", "processing", -1, 0, false],
+    ["pending", "pending", NOW - TIMEOUT, 0, false],
+    ["deleting", "deleting", NOW - TIMEOUT, 0, false],
+    ["deletion_requested", "processing", NOW - TIMEOUT, 1, false],
+    ["failed", "failed", null, 0, true],
+    ["partial", "partial", null, 0, true],
+    ["done", "done", null, 0, true],
+  ] as const)("%s: detail permission and reparse agree", async (_label, status, startedAt, deletionRequested, allowed) => {
+    const { u, m, doc } = await seed(status, startedAt, deletionRequested);
+    const detail = await app.request(`${docsBase(m)}/${doc.id}`, { headers: { cookie: u.cookie } }, env);
+    expect(detail.status).toBe(200);
+    const body = await detail.json<{ reparse_allowed: boolean }>();
+    expect(body.reparse_allowed).toBe(allowed);
+    expect(body).not.toHaveProperty("parse_started_at");
+    expect(body).not.toHaveProperty("deletion_requested");
+    expect((await rowById(doc.id))?.parse_status).toBe(status); // GET 不隐式改写状态
+    const send = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(`${docsBase(m)}/${doc.id}/reparse`, { method: "POST", headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(allowed ? 202 : 409);
+    expect(send).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    if (allowed) {
+      expect(await rowById(doc.id)).toMatchObject({ parse_status: "processing", parse_generation: 8, parse_claimed: 0, parse_started_at: NOW });
+      expect(send).toHaveBeenCalledWith({ document_id: doc.id, member_id: m, user_id: u.userId, parse_generation: 8 });
+    } else {
+      expect(await rowById(doc.id)).toMatchObject({ parse_status: status, parse_generation: 7, parse_started_at: startedAt });
+    }
+  });
+
+  it("concurrent reparse of expired claim enqueues once", async () => {
+    const { u, m, doc } = await seed("processing", NOW - TIMEOUT);
+    const send = vi.spyOn(env.PARSE_QUEUE, "send");
+    const responses = await Promise.all([1, 2].map(() => app.request(`${docsBase(m)}/${doc.id}/reparse`, { method: "POST", headers: { cookie: u.cookie } }, env)));
+    expect(responses.map((res) => res.status).sort()).toEqual([202, 409]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await rowById(doc.id)).toMatchObject({ parse_generation: 8, parse_claimed: 0, parse_started_at: NOW });
+  });
+
+  it("fresh claim between read and UPDATE is not preempted", async () => {
+    const { u, m, doc } = await seed("processing", NOW - TIMEOUT);
+    await env.DB.prepare("UPDATE documents SET parse_claimed=0 WHERE id=?").bind(doc.id).run();
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((sql) => {
+      const statement = prepare(sql);
+      if (!sql.includes("RETURNING parse_generation")) return statement;
+      return {
+        bind: (...args: unknown[]) => {
+          const bound = statement.bind(...args);
+          return { first: async () => {
+            await prepare("UPDATE documents SET parse_started_at=?,parse_claimed=1 WHERE id=?").bind(NOW, doc.id).run();
+            return bound.first();
+          } };
+        },
+      } as unknown as D1PreparedStatement;
+    });
+    const send = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(`${docsBase(m)}/${doc.id}/reparse`, { method: "POST", headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+    expect(await rowById(doc.id)).toMatchObject({ parse_generation: 7, parse_claimed: 1, parse_started_at: NOW });
+  });
+
+  it("completed newer generation between read and UPDATE is not restarted", async () => {
+    const { u, m, doc } = await seed("processing", NOW - TIMEOUT);
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((sql) => {
+      const statement = prepare(sql);
+      if (!sql.includes("RETURNING parse_generation")) return statement;
+      return { bind: (...args: unknown[]) => {
+        const bound = statement.bind(...args);
+        return { first: async () => {
+          await prepare("UPDATE documents SET parse_generation=8,parse_status='done',parse_claimed=0,parse_started_at=NULL WHERE id=?").bind(doc.id).run();
+          return bound.first();
+        } };
+      } } as unknown as D1PreparedStatement;
+    });
+    const send = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(`${docsBase(m)}/${doc.id}/reparse`, { method: "POST", headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+    expect(await rowById(doc.id)).toMatchObject({ parse_status: "done", parse_generation: 8, parse_claimed: 0, parse_started_at: null });
+  });
+
+  it.each(["complete", "reparse"])("%s send acknowledgement failure cannot clear a consumer's fresh claim", async (entry) => {
+    const { u, m, doc } = await seed("processing", NOW - TIMEOUT);
+    const id = entry === "complete" ? (await presignAndPut(u.cookie, m, "ack race original")).documentId : doc.id;
+    vi.spyOn(env.PARSE_QUEUE, "send").mockImplementationOnce(async () => {
+      await env.DB.prepare("UPDATE documents SET parse_claimed=1,parse_started_at=? WHERE id=?").bind(NOW + 1, id).run();
+      throw new Error("QUEUE_ACK_LOST");
+    });
+    const res = await app.request(`${docsBase(m)}/${id}/${entry}`, { method: "POST", headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(500);
+    expect(await rowById(id)).toMatchObject({ parse_status: "processing", parse_claimed: 1, parse_started_at: NOW + 1 });
+  });
+
+  it("queue send failure leaves expired recovery retryable", async () => {
+    const { u, m, doc } = await seed("processing", NOW - TIMEOUT);
+    const send = vi.spyOn(env.PARSE_QUEUE, "send").mockRejectedValueOnce(new Error("QUEUE_UNAVAILABLE"));
+    const res = await app.request(`${docsBase(m)}/${doc.id}/reparse`, { method: "POST", headers: { cookie: u.cookie } }, env);
+    expect(res.status).toBe(500);
+    expect(await rowById(doc.id)).toMatchObject({ parse_status: "failed", parse_error: "QUEUE_SEND_FAILED", parse_generation: 8, parse_claimed: 0, parse_started_at: null });
+    const retry = await app.request(`${docsBase(m)}/${doc.id}/reparse`, { method: "POST", headers: { cookie: u.cookie } }, env);
+    expect(retry.status).toBe(202);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect((await rowById(doc.id))?.parse_generation).toBe(9);
+  });
+
+  it("client time and permission cannot force an active parse to restart", async () => {
+    const { u, m, doc } = await seed("processing", NOW);
+    const send = vi.spyOn(env.PARSE_QUEUE, "send");
+    const res = await app.request(`${docsBase(m)}/${doc.id}/reparse?parse_started_at=0&reparse_allowed=true`, {
+      method: "POST", headers: { cookie: u.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ parse_started_at: 0, reparse_allowed: true, member_id: "other" }),
+    }, env);
+    expect(res.status).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+    expect(await rowById(doc.id)).toMatchObject({ parse_generation: 7, parse_claimed: 1, parse_started_at: NOW });
+  });
+
+  it("expired parse recovery remains member and user scoped", async () => {
+    const { u, m, doc } = await seed("processing", NOW - TIMEOUT);
+    const otherMember = await createMemberFor(app, env, u.cookie, "另一个档案");
+    const otherUser = await registerUser(app, env, "other-recovery@example.com");
+    const send = vi.spyOn(env.PARSE_QUEUE, "send");
+    for (const [target, cookie] of [[otherMember, u.cookie], [m, otherUser.cookie]]) {
+      const res = await app.request(`${docsBase(target)}/${doc.id}/reparse`, { method: "POST", headers: { cookie } }, env);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "NOT_FOUND" });
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(await rowById(doc.id)).toMatchObject({ member_id: m, user_id: u.userId, parse_generation: 7, parse_claimed: 1 });
+  });
+
+  it("complete records enqueue time and clears it on send failure", async () => {
+    const u = await registerUser(app, env, "complete-time@example.com");
+    const m = await createMemberFor(app, env, u.cookie, "时间档案");
+    const first = await presignAndPut(u.cookie, m, "first image");
+    const ok = await app.request(`${docsBase(m)}/${first.documentId}/complete`, { method: "POST", headers: { cookie: u.cookie } }, env);
+    expect(ok.status).toBe(202);
+    expect((await rowById(first.documentId))?.parse_started_at).toBe(NOW);
+    const second = await presignAndPut(u.cookie, m, "second image");
+    vi.spyOn(env.PARSE_QUEUE, "send").mockRejectedValueOnce(new Error("QUEUE_UNAVAILABLE"));
+    const failed = await app.request(`${docsBase(m)}/${second.documentId}/complete`, { method: "POST", headers: { cookie: u.cookie } }, env);
+    expect(failed.status).toBe(500);
+    expect(await rowById(second.documentId)).toMatchObject({ parse_status: "pending", parse_started_at: null });
   });
 });
 

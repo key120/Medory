@@ -56,6 +56,36 @@ describe("parseDocument", () => {
     expect(fake.chatCalls[0].options).toMatchObject({ responseFormat: "json_object", temperature: 0 });
   });
 
+  it("图片签名 URL 在 JSON 修正重试时保留，不回退字节且不混入解析结果", async () => {
+    const fake = new FakeLLMProvider();
+    const imageUrl = "https://storage.example.invalid/image.jpg?signature=private";
+    fake.visionResults.push("invalid", JSON.stringify({ doc_type: "other", content_md: "原件内容" }));
+
+    const result = await parseDocument(fake, { ...imageInput, imageUrl });
+
+    expect(result.status).toBe("done");
+    expect(fake.visionCalls).toHaveLength(2);
+    for (const call of fake.visionCalls) {
+      expect(call.url).toBe(imageUrl);
+      expect(call.bytes).toBeUndefined();
+      expect(call.mimeType).toBeUndefined();
+    }
+    expect(fake.visionCalls[1].prompt).toContain("上一次输出不是合法 JSON");
+    expect(JSON.stringify(result)).not.toContain("signature=private");
+  });
+
+  it("图片 URL 两次调用失败不会再回退原件字节或追加重试", async () => {
+    const fake = new FakeLLMProvider();
+    const imageUrl = "https://storage.example.invalid/image.jpg?signature=private";
+    fake.visionResults.push(new Error("LLM_HTTP_503"), new Error("LLM_HTTP_503"));
+
+    await expect(parseDocument(fake, { ...imageInput, imageUrl })).rejects.toMatchObject({ code: "TRANSCRIPTION_FAILED" });
+    expect(fake.visionCalls).toHaveLength(2);
+    expect(fake.visionCalls.map((call) => call.url)).toEqual([imageUrl, imageUrl]);
+    expect(fake.visionCalls.map((call) => call.bytes)).toEqual([undefined, undefined]);
+    expect(fake.chatCalls).toHaveLength(0);
+  });
+
   it("text PDF 不调用 vision", async () => {
     const fake = new FakeLLMProvider();
     fake.chatResults.push(

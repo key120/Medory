@@ -1,7 +1,7 @@
 import { env, applyD1Migrations, createExecutionContext, createMessageBatch, getQueueResult } from "cloudflare:test";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeLLMProvider, createFakeVectorIndex } from "./fakes";
-import { handleParseBatch, processDocument, type QueueDeps } from "../src/queue";
+import { handleParseBatch, handleParseQueue, processDocument, type QueueDeps } from "../src/queue";
 import { computeSha256Hex } from "../src/services/storage";
 import type { ParseMessage } from "../src/types";
 import type { VectorIndex } from "../src/services/vector-index";
@@ -23,6 +23,11 @@ beforeEach(async () => {
     if (page.objects.length) await env.BUCKET.delete(page.objects.map((item) => item.key));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const USER = "user-1";
@@ -66,7 +71,7 @@ async function seedProcessing(options: {
 
 async function statusOf(docId: string) {
   return env.DB.prepare(
-    "SELECT parse_status, parse_attempts, parse_error, parse_claimed, parse_generation, deletion_requested FROM documents WHERE id = ?"
+    "SELECT parse_status, parse_attempts, parse_error, parse_claimed, parse_generation, deletion_requested, parse_started_at FROM documents WHERE id = ?"
   )
     .bind(docId)
     .first<{
@@ -76,6 +81,7 @@ async function statusOf(docId: string) {
       parse_claimed: number;
       parse_generation: number;
       deletion_requested: number;
+      parse_started_at: number | null;
     }>();
 }
 
@@ -119,6 +125,115 @@ describe("handleParseBatch / processDocument", () => {
     expect(result.retryMessages).toEqual([]);
     const status = await statusOf(DOC);
     expect(status).toMatchObject({ parse_status: "done", parse_attempts: 1, parse_error: null, parse_claimed: 0 });
+  });
+
+  it("图片校验通过后才签名，并以 URL 调用 vision", async () => {
+    const key = await seedProcessing();
+    const provider = new FakeLLMProvider();
+    const url = "https://storage.example.invalid/image.jpg?signature=private";
+    const getImageUrl = vi.fn().mockResolvedValue(url);
+
+    await processDocument(createDeps({ provider, getImageUrl }), message(DOC, 1).body);
+
+    expect(getImageUrl).toHaveBeenCalledTimes(1);
+    expect(getImageUrl).toHaveBeenCalledWith(key);
+    expect(provider.visionCalls).toHaveLength(1);
+    expect(provider.visionCalls[0]).toMatchObject({ url });
+    expect(provider.visionCalls[0].bytes).toBeUndefined();
+    expect((await statusOf(DOC))?.parse_status).toBe("done");
+  });
+
+  it("原件 hash 失配时拒绝签名和模型调用", async () => {
+    const key = await seedProcessing();
+    await env.BUCKET.put(key, new TextEncoder().encode("篡改字节"));
+    const provider = new FakeLLMProvider();
+    const getImageUrl = vi.fn();
+
+    await expect(processDocument(createDeps({ provider, getImageUrl }), message(DOC, 1).body)).rejects.toMatchObject({ code: "R2_HASH_MISMATCH" });
+    expect(getImageUrl).not.toHaveBeenCalled();
+    expect(provider.visionCalls).toHaveLength(0);
+  });
+
+  it("归属正确但 R2 key 被改指其他成员时拒绝读取和签名", async () => {
+    await seedProcessing();
+    const otherKey = "users/user-2/members/member-2/other.jpg";
+    await env.BUCKET.put(otherKey, new TextEncoder().encode("图片字节"));
+    await env.DB.prepare("UPDATE documents SET r2_key=? WHERE id=?").bind(otherKey, DOC).run();
+    const provider = new FakeLLMProvider();
+    const getImageUrl = vi.fn();
+    const get = vi.spyOn(env.BUCKET, "get");
+
+    await expect(processDocument(createDeps({ provider, getImageUrl }), message(DOC, 1).body)).rejects.toMatchObject({ code: "R2_KEY_MISMATCH" });
+    expect(get).not.toHaveBeenCalled();
+    expect(getImageUrl).not.toHaveBeenCalled();
+    expect(provider.visionCalls).toHaveLength(0);
+  });
+
+  it("URL 签名失败只记稳定诊断，不回退字节或回显签名信息", async () => {
+    await seedProcessing();
+    const provider = new FakeLLMProvider();
+    const getImageUrl = vi.fn().mockRejectedValue(new Error("https://private.invalid/?signature=secret"));
+    const diagnostics: unknown[] = [];
+    const batch = createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 3)]);
+    await handleParseBatch(batch, createDeps({ provider, getImageUrl, logger: (entry) => diagnostics.push(entry) }), createExecutionContext());
+
+    expect((await statusOf(DOC))?.parse_error).toBe("IMAGE_URL_SIGN_FAILED");
+    expect(provider.visionCalls).toHaveLength(0);
+    expect(diagnostics).toEqual([expect.objectContaining({ error_code: "IMAGE_URL_SIGN_FAILED" })]);
+    expect(JSON.stringify(diagnostics)).not.toContain("secret");
+  });
+
+  it("生产 Queue 入口实际装配签名能力，图片请求不再携带 base64", async () => {
+    await seedProcessing();
+    const originalIndex = env.VECTORIZE;
+    Object.assign(env, { VECTORIZE: createFakeVectorIndex() });
+    const requests: Record<string, any>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+      const body = JSON.parse(String(init.body));
+      requests.push(body);
+      if (Array.isArray(body.input)) return Response.json({ data: body.input.map(() => ({ embedding: [1, 2, 3, 4] })) });
+      return Response.json({ choices: [{ message: { content: body.messages[0].content instanceof Array ? validEnvelope : '{"payload":{"items":[]},"facts":[]}' } }] });
+    }));
+    try {
+      await handleParseQueue(createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 1)]), env, createExecutionContext());
+      expect((await statusOf(DOC))?.parse_status).toBe("done");
+      const vision = requests.find((body) => Array.isArray(body.messages?.[0]?.content));
+      expect(vision).toBeDefined();
+      const url = new URL(vision!.messages[0].content[1].image_url.url);
+      expect(url.protocol).toBe("https:");
+      expect(url.pathname).toContain(`/users/${USER}/members/${MEMBER}/${DOC}.jpg`);
+      expect(url.searchParams.get("X-Amz-Expires")).toBe("600");
+      expect(JSON.stringify(vision)).not.toContain("base64");
+    } finally {
+      Object.assign(env, { VECTORIZE: originalIndex });
+    }
+  });
+
+  it("claim 刷新实际开始时间，重试再次刷新，成功后清除", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    await seedProcessing();
+    await env.DB.prepare("UPDATE documents SET parse_started_at=? WHERE id=?").bind(now - 1200000, DOC).run();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(new Error("LLM_HTTP_503"), new Error("LLM_HTTP_503"));
+    await handleParseBatch(createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 1)]), createDeps({ provider }), createExecutionContext());
+    expect(await statusOf(DOC)).toMatchObject({ parse_status: "processing", parse_claimed: 0, parse_started_at: now });
+
+    now += 60_000;
+    provider.visionResults.push(validEnvelope);
+    await processDocument(createDeps({ provider, onBeforeFinalize: async () => {
+      expect(await statusOf(DOC)).toMatchObject({ parse_claimed: 1, parse_started_at: now });
+    } }), message(DOC, 2).body);
+    expect(await statusOf(DOC)).toMatchObject({ parse_status: "done", parse_claimed: 0, parse_started_at: null });
+  });
+
+  it("终态失败清除解析开始时间，不留下正在工作的认领", async () => {
+    await seedProcessing();
+    await env.DB.prepare("UPDATE documents SET parse_started_at=123 WHERE id=?").bind(DOC).run();
+    const provider = new FakeLLMProvider();
+    provider.visionResults.push(new Error("LLM_HTTP_503"), new Error("LLM_HTTP_503"));
+    await handleParseBatch(createMessageBatch<ParseMessage>("medory-parse", [message(DOC, 3)]), createDeps({ provider }), createExecutionContext());
+    expect(await statusOf(DOC)).toMatchObject({ parse_status: "failed", parse_claimed: 0, parse_started_at: null });
   });
 
   it("结构化失败仍索引全文，置 partial 并 ack", async () => {

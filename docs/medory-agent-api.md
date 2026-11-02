@@ -125,9 +125,12 @@ health_checkup → 体检报告   other → 其他
   patient_name: string|null,
   content_md: string|null,        // 全文 Markdown（未解析或解析失败时为 null）
   payload: unknown,               // 按 doc_type 动态；消费端用 docTypePayloadSchemas[doc_type] 窄化
-  facts: DocumentFact[]           // 结构化事实（化验指标、诊断、用药等）
+  facts: DocumentFact[],          // 结构化事实（化验指标、诊断、用药等）
+  reparse_allowed?: boolean       // 服务端计算重解析许可；新服务端始终返回，兼容旧响应时可缺省
 }
 ```
+
+**重解析许可**：未请求删除时，`failed/partial/done` 可重解析；`processing` 仅在服务端记录的最近开始/认领时间已满 **20 分钟**时允许。旧任务若没有该时间则保持拒绝，不能用 `created_at` 或客户端时钟猜测。重新打开/刷新详情获取当前 `reparse_allowed`，旧响应缺字段时仅按三个终态回落；这不是后台自动恢复。内部开始时间与删除标记不作为响应字段暴露。
 
 `DocumentFact`：
 
@@ -182,7 +185,7 @@ UNKNOWN_DATE = "就诊日期未知"
 | POST | `/api/members/:memberId/documents/:docId/complete` | R2 上传完成校验（`head` + sha 重算），通过则入解析队列，返回 `202 { parse_status: "processing" }` |
 | GET  | `/api/members/:memberId/documents/:docId/file` | 302 → 原件 presigned GET |
 | GET  | `/api/members/:memberId/documents/:docId/thumb` | 缩略图（WebP），命中流式回源 + `Cache-Control: private`；无缩略图 302 回原件 |
-| POST | `/api/members/:memberId/documents/:docId/reparse` | 重新解析（仅 `failed/partial/done` 允许）；返回 `202` 仅代表重新入队 |
+| POST | `/api/members/:memberId/documents/:docId/reparse` | 重新解析（`failed/partial/done` 或服务端许可的超时 `processing` 允许）；返回 `202` 仅代表重新入队 |
 | DELETE | `/api/members/:memberId/documents/:docId` | 原子标记 `deleting` + 同步清理 Vectorize→R2→D1；返回 200（中途失败保留 `deleting` 行可重试） |
 | PATCH | `/api/members/:memberId/documents/:docId` | 手动修正 `doc_date` / `institution`；至少一个字段，否则 400 |
 | POST | `/api/members/:memberId/documents/download` | 批量下载（`{ document_ids }` ≤100，100MB 预算），流式 ZIP |
@@ -325,8 +328,8 @@ GET /api/search?q=<1–100 字>
 | `EMAIL_TAKEN` | 409 邮箱已注册 | `POST /register` |
 | `INVALID_CREDENTIALS` | 401 账号或密码错误 | `POST /login` |
 | `UPLOAD_INVALID` | 409 R2 对象不存在 / 大小或 sha 不符 | `complete` |
-| `REPARSE_NOT_ALLOWED` | 409 当前 `parse_status` 不可重解析（仅 `failed/partial/done` 可） | `reparse` |
-| `REPARSE_ALREADY_QUEUED` | 409 并发重解析已被占用 | `reparse` |
+| `REPARSE_NOT_ALLOWED` | 409 当前状态不可重解析、processing 未超时/无可信时间，或已请求删除 | `reparse` |
+| `REPARSE_ALREADY_QUEUED` | 409 读详情后状态/generation/认领时间已被并发操作改变；重新读取详情，不能据旧许可强制重试 | `reparse` |
 | `BATCH_TOO_LARGE` | 400 批量下载累计 > 100MB | `download` |
 | `CONVERSATION_GONE` | 会话已被并发删除（流中途哨兵 0 行） | SSE 问答 |
 | `SOURCE_GONE` | 引用 chunk 已被删除（快照悬空） | SSE 问答 |
@@ -422,7 +425,7 @@ for await (const frame of parseSSE(res.body)) {
 | 「问 AI 一个健康问题」 | `POST /api/members/:memberId/conversations/:conversationId/messages`（SSE） |
 | 「新建一次问诊」 | `POST /api/members/:memberId/conversations`（不带 body）→ 拿 `id` → 发问 |
 | 「按文件名找资料」 | `GET /api/search?q=<词>`（只搜元数据） |
-| 「重新解析失败的文档」 | `POST /api/members/:memberId/documents/:docId/reparse`（仅 `failed/partial/done` 允许） |
+| 「重新解析失败的文档」 | `POST /api/members/:memberId/documents/:docId/reparse`（`failed/partial/done` 或服务端许可的超时 `processing` 允许） |
 | 「批量打包下载」 | `POST /api/members/:memberId/documents/download`（≤100 份 / 100MB） |
 
 ---

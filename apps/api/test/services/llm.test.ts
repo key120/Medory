@@ -106,6 +106,41 @@ describe("OpenAICompatibleProvider", () => {
     expect(end - start - marker.length).toBe(4 * Math.ceil(MAX_FILE_BYTES / 3));
   }, 30_000);
 
+  it("vision URL 直接传 HTTPS 签名地址，不编码图片且保留 JSON 输出约束", async () => {
+    const url = "https://storage.example.invalid/original.jpg?signature=private";
+    const encode = vi.fn(() => { throw new Error("UNEXPECTED_BASE64"); });
+    vi.stubGlobal("btoa", encode);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ choices: [{ message: { content: "{}" } }] })));
+    const provider = new OpenAICompatibleProvider(testConfig);
+
+    await expect(provider.vision({ url, prompt: "忠实转录" })).resolves.toBe("{}");
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(body.response_format).toEqual({ type: "json_object" });
+    expect(body.messages[0].content).toEqual([
+      { type: "text", text: "忠实转录" },
+      { type: "image_url", image_url: { url } },
+    ]);
+    expect(encode).not.toHaveBeenCalled();
+    expect(JSON.stringify(body)).not.toContain("data:");
+  });
+
+  it.each(["http://storage.invalid/private", "file:///private/key", "data:image/jpeg;base64,AQID", "not-a-url"])("vision URL 拒绝非 HTTPS 输入 %s，错误不泄露地址", async (url) => {
+    vi.stubGlobal("fetch", vi.fn());
+    const provider = new OpenAICompatibleProvider(testConfig);
+    await expect(provider.vision({ url, prompt: "p" })).rejects.toThrow("VISION_URL_INVALID");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("vision URL 调用失败只返回稳定码，不回显签名地址", async () => {
+    const url = "https://storage.example.invalid/original.jpg?signature=private";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("private", { status: 401 })));
+    const provider = new OpenAICompatibleProvider(testConfig);
+    await expect(provider.vision({ url, prompt: "p" })).rejects.toThrow(/^LLM_HTTP_401$/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("embed 校验返回条数与输入一致", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ data: [{ embedding: [1, 2] }] })));
     const provider = new OpenAICompatibleProvider(testConfig);

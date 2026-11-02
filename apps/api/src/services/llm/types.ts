@@ -13,11 +13,10 @@ export interface ChatOptions {
   temperature?: number;
 }
 
-export interface VisionInput {
-  bytes: ArrayBuffer;
-  mimeType: string;
-  prompt: string;
-}
+export type VisionInput = { prompt: string } & (
+  | { bytes: ArrayBuffer; mimeType: string; url?: never }
+  | { url: string; bytes?: never; mimeType?: never }
+);
 
 /** chatStream 的选项：在 ChatOptions 基础上仅追加 AbortSignal（流式响应可被消费方随时取消）。 */
 export interface ChatStreamOptions extends ChatOptions {
