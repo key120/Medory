@@ -44,7 +44,12 @@ export function UploadProvider({ memberId, children }: { memberId: string | unde
 
   const value = useMemo<UploadContextValue>(
     () => ({
-      enqueue: queue.enqueue,
+      enqueue: (files) => {
+        if (!memberId || files.length === 0) return;
+        // 空资料页的内嵌 Dropzone 不经过「打开弹窗」按钮，入队时一并展示共享上传进度。
+        setOpen(true);
+        queue.enqueue(files);
+      },
       retry: queue.retry,
       items: queue.items,
       isUploading: queue.isUploading,
@@ -53,7 +58,7 @@ export function UploadProvider({ memberId, children }: { memberId: string | unde
         setOpen(true);
       },
     }),
-    [queue.enqueue, queue.retry, queue.items, queue.isUploading]
+    [memberId, queue.enqueue, queue.retry, queue.items, queue.isUploading]
   );
 
   return (
