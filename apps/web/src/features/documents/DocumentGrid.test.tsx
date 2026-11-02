@@ -245,6 +245,30 @@ describe("DocumentGrid", () => {
     expect(group.querySelector('[data-testid="doc-grid"]')).toBeTruthy();
   });
 
+  it.each(["按就诊时间排序", "按机构&就诊时间排序"])("%s 的分组按钮约束隐藏文字的定位，避免撑高外层页面", async (sortLabel) => {
+    const user = userEvent.setup();
+    renderWithClient(<DocumentGrid documents={docs} memberId="member-1" onOpen={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: sortLabel }));
+    const groups = screen.getAllByTestId("document-group");
+    expect(groups).toHaveLength(4);
+
+    // sr-only 是 absolute；若按钮不定位，隐藏文字会相对 body 布局，逃出内层滚动裁剪。
+    // jsdom 不计算滚动几何，这里锁定定位约束，实际页高另用 Chromium / WebKit 验证。
+    for (const group of groups) {
+      const toggle = group.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+      expect(toggle.querySelector(".sr-only")?.textContent).toBe("收起");
+      expect(toggle.classList.contains("relative")).toBe(true);
+    }
+
+    const toggle = groups[3].querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.querySelector(".sr-only")?.textContent).toBe("展开");
+    expect(toggle.classList.contains("relative")).toBe(true);
+    expect(groups[3].querySelector('[data-testid="doc-grid"]')).toBeNull();
+  });
+
   it("没有资料时显示无边框空态，不渲染网格", () => {
     const { container } = renderWithClient(<DocumentGrid documents={[]} memberId="member-1" onOpen={vi.fn()} />);
 

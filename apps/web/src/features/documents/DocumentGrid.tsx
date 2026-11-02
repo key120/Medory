@@ -415,11 +415,12 @@ export function DocumentGrid({ documents, memberId, onOpen }: DocumentGridProps)
               >
                 <div className="flex items-center gap-2">
                   {batchMode && <SelectAllCheckbox documents={group.documents} label={`全选 ${group.label}`} selectedIds={selectedIds} onToggle={() => toggleGroupSelect(group.documents)} />}
+                  {/* relative 将 sr-only 的绝对定位限制在按钮内，避免隐藏文字逃出滚动容器、撑高整页。 */}
                   <button
                     type="button"
                     aria-expanded={!collapsed}
                     onClick={() => toggleGroup(groupKey)}
-                    className="flex items-center gap-1 text-sm font-semibold text-ink-soft transition-colors hover:text-ink"
+                    className="relative flex items-center gap-1 text-sm font-semibold text-ink-soft transition-colors hover:text-ink"
                   >
                     <span>{group.label}</span>
                     {collapsed ? (
