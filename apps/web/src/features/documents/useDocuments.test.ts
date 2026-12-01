@@ -596,10 +596,18 @@ describe("useBatchDownloadDocuments", () => {
   });
 
   it("POST 到成员批量下载端点，把返回的 zip blob 存成「健康资料.zip」", async () => {
-    const zipBlob = new Blob(["zip-bytes"], { type: "application/zip" });
+    // 用手写字节而不是 jsdom 的 Blob 构造 Response：jsdom Blob 没有 stream()，
+    // Node 22 的 undici 会在 Response 构造时直接抛 "object.stream is not a function"
+    // （本地 Node 26 的 undici 恰好兼容，切到 Node 22 的 CI 才暴露）。
+    const zipBytes = new TextEncoder().encode("zip-bytes");
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response(zipBlob, { status: 200 }));
+      .mockResolvedValue(
+        new Response(zipBytes, {
+          status: 200,
+          headers: { "content-type": "application/zip" },
+        })
+      );
 
     // 只拦截 <a>，其余标签回退真实 createElement，避免干扰 React 渲染。
     const clickSpy = vi.fn();
@@ -609,7 +617,7 @@ describe("useBatchDownloadDocuments", () => {
       ((tag: string) => (tag === "a" ? fakeAnchor : realCreate(tag))) as typeof document.createElement
     );
 
-    const createObjectURL = vi.fn(() => "blob:medory-zip");
+    const createObjectURL = vi.fn((_blob: Blob) => "blob:medory-zip");
     const revokeObjectURL = vi.fn();
     (URL as { createObjectURL: unknown }).createObjectURL = createObjectURL;
     (URL as { revokeObjectURL: unknown }).revokeObjectURL = revokeObjectURL;
@@ -636,8 +644,10 @@ describe("useBatchDownloadDocuments", () => {
     expect(fakeAnchor.download).toBe("健康资料.zip");
     expect(fakeAnchor.href).toBe("blob:medory-zip");
     expect(clickSpy).toHaveBeenCalledTimes(1);
-    // 拿到的确实是 blob，并且用后即释放 object URL。
-    expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+    // 拿到的确实是 zip 字节（按内容断言，不依赖 jsdom/undici 的 Blob 类身份），用后即释放 object URL。
+    const downloaded = createObjectURL.mock.calls[0][0] as Blob;
+    expect(downloaded.type).toBe("application/zip");
+    expect(await downloaded.text()).toBe("zip-bytes");
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:medory-zip");
   });
 });
