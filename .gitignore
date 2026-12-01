@@ -20,3 +20,22 @@ coverage/
 # Claude Code 本地代理数据与 SDD 账本，本地保留、不纳入版本控制
 .claude/
 .superpowers/
+
+# 设计/计划/接口文档，本地保留、不纳入版本控制（2026-12-01 用户裁定；
+# 已跟踪的历史文件需 git rm -r --cached docs 才会真正移出版本库）
+docs/
+
+# 凭证与环境变量兜底：Cloudflare 的本地环境文件也支持 .dev.vars.<env>
+.dev.vars*
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# 本地日志可能含文档内容或诊断信息，不入库
+*.log
