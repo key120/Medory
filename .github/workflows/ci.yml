@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
 
 jobs:
@@ -21,9 +21,9 @@ jobs:
       - run: pnpm build:web
 
   deploy:
-    # 仅在 push 到 master 时部署（PR 不部署）
+    # 仅在 push 到 main 时部署（PR 不部署）
     needs: build-test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
