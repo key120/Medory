@@ -3,6 +3,11 @@ main = "src/index.ts"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
 
+# 允许 wrangler versions upload 生成 <version>-<name>.<subdomain>.workers.dev 预览 URL。
+# 默认 false；新版 wrangler 不设它时上传的版本 has_preview=false，既不打印 URL、
+# 也无法在面板「预览」里访问。CI 的 preview job 依赖这个输出。
+preview_urls = true
+
 # 自定义域名（custom domain）：medory.dpdns.org 的 NS 已委派到 Cloudflare
 # （craig/ursula.ns.cloudflare.com），zone 在同一账号下，故可走 custom_domain 而非普通 route。
 # 由 Cloudflare 自动创建 DNS 记录并签发 Advanced Certificate（覆盖多级子域），无需手动配证书。

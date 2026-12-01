@@ -78,7 +78,8 @@ jobs:
           printf '%s\n' "$output"
           url=$(printf '%s\n' "$output" | sed -n 's/^Version Preview URL: //p' | tail -n 1)
           if [ -z "$url" ]; then
-            echo "未从 wrangler 输出中解析到 Version Preview URL" >&2
+            echo "未从 wrangler 输出中解析到 Version Preview URL。" >&2
+            echo "确认 wrangler.toml 有 preview_urls = true，且 Worker 的 Preview URLs 已在面板启用。" >&2
             exit 1
           fi
           {
