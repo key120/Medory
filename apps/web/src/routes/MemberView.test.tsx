@@ -198,6 +198,9 @@ describe("MemberView", () => {
     expect(classes).toContain("bg-transparent");
     expect(classes).toContain("border-accent");
     expect(classes).not.toContain("bg-accent");
+    // 统一 36px（Button 的 sm = h-9）
+    expect(classes).toContain("h-9");
+    expect(classes).not.toContain("h-10");
   });
 
   it("订阅当前成员的解析事件", () => {

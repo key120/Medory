@@ -112,6 +112,9 @@ describe("NewConversationButton", () => {
     expect(classes).toContain("border-accent");
     expect(classes).toContain("bg-transparent");
     expect(classes).not.toContain("bg-accent");
+    // 三处调用点统一 36px（Button 的 sm = h-9）；size 写死在组件里，这里一次钉住三处
+    expect(classes).toContain("h-9");
+    expect(classes).not.toContain("h-10");
     // 顶层直接就是按钮本身（无错误时 Fragment 只产出它）
     expect(container.firstElementChild).toBe(button);
   });

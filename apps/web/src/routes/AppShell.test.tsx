@@ -230,6 +230,10 @@ describe("AppShell member management", () => {
     expect(classes).toContain("bg-transparent");
     expect(classes).toContain("border-accent");
     expect(classes).not.toContain("bg-accent");
+    // 统一 36px：Button 的 sm 尺寸就是 h-9。size 缺省会取 h-10（40px），
+    // 与同批的「新建会话」「上传资料」（都是 size="sm"）不齐。
+    expect(classes).toContain("h-9");
+    expect(classes).not.toContain("h-10");
     // 宽度过渡的四件套仍在：wrapper 的 overflow-hidden + delay-75 + fill-mode-both，
     // 按钮自身的 whitespace-nowrap（由 Button base 提供）。
     // 拆掉任一件，56→280px 过渡里「新建档案」会先卷成两行再抖开——jsdom 看不见，

@@ -183,7 +183,9 @@ export function AppShell() {
                   hover 由 outline variant 接管为 hover:bg-accent hover:text-white，
                   取代原来手写的 hover:bg-brand——属预期替换，不是回归。 */}
               <div className="animate-in fade-in fill-mode-both overflow-hidden px-3 pb-2 delay-75 duration-75">
-                <Button variant="outline" className="w-full" onClick={() => setCreateOpen(true)}>
+                {/* size="sm"：与同批的「新建会话」「上传资料」统一 36px（Button 的 sm
+                    = h-9）。缺省 size 是 h-10（40px），会比那两处高 4px。 */}
+                <Button variant="outline" size="sm" className="w-full" onClick={() => setCreateOpen(true)}>
                   <Plus aria-hidden /> 新建档案
                 </Button>
               </div>

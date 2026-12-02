@@ -176,6 +176,9 @@ describe("MemberDocumentsView", () => {
     expect(classes).toContain("bg-accent");
     expect(classes).not.toContain("bg-transparent");
     expect(classes).not.toContain("border-accent");
+    // 统一 36px（Button 的 sm = h-9）
+    expect(classes).toContain("h-9");
+    expect(classes).not.toContain("h-10");
   });
 
   it("显示活跃解析（待处理/进行中）数量", () => {
