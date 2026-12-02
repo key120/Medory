@@ -216,7 +216,7 @@ describe("AppShell member management", () => {
     expect(aside.className).not.toContain("w-[280px]");
   });
 
-  it("「新建档案」按钮用全圆角，与全站按钮一致", () => {
+  it("「新建档案」按钮用全圆角、线框，且宽度过渡的动画包装未被拆掉", () => {
     renderShell("/app/members/member-a");
 
     const button = screen.getByRole("button", { name: "新建档案" });
@@ -225,6 +225,19 @@ describe("AppShell member management", () => {
     expect(classes).not.toContain("rounded-lg");
     // 图标与文案作为一组居中
     expect(classes).toContain("justify-center");
+    // outline 而非实心；按 token 判，不整串子串匹配
+    // （outline 的 hover:bg-accent 是 bg-accent 的子串，整串 toContain 会假通过）
+    expect(classes).toContain("bg-transparent");
+    expect(classes).toContain("border-accent");
+    expect(classes).not.toContain("bg-accent");
+    // 宽度过渡的三件套仍在：wrapper 的 overflow-hidden + delay-75，
+    // 按钮自身的 whitespace-nowrap（由 Button base 提供）。
+    // 拆掉任一件，56→280px 过渡里「新建档案」会先卷成两行再抖开——jsdom 看不见，
+    // 只能靠类名守卫。
+    const wrapper = button.parentElement!;
+    expect(wrapper.className).toContain("overflow-hidden");
+    expect(wrapper.className).toContain("delay-75");
+    expect(classes).toContain("whitespace-nowrap");
   });
 
   it("收起前后头像的水平位置不变（两态同 px-3、同 p-1、不居中）", async () => {
