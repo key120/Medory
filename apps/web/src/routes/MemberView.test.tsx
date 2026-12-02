@@ -191,6 +191,15 @@ describe("MemberView", () => {
     expect(classes).not.toContain("border-accent");
   });
 
+  it("「最近资料」行的「上传资料」保持线框（只有健康资料页那一处改实心）", () => {
+    setDocuments([doc("doc-1")]);
+    renderView();
+    const classes = screen.getByRole("button", { name: /上传资料/ }).className.split(" ");
+    expect(classes).toContain("bg-transparent");
+    expect(classes).toContain("border-accent");
+    expect(classes).not.toContain("bg-accent");
+  });
+
   it("订阅当前成员的解析事件", () => {
     const documents = [doc("doc-1", { parse_status: "processing" })];
     setDocuments(documents);

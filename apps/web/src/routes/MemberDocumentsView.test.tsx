@@ -170,6 +170,14 @@ describe("MemberDocumentsView", () => {
     expect(classes).not.toContain("bg-accent");
   });
 
+  it("header 的「上传资料」用实心样式（成员档案页那一处仍是线框）", () => {
+    renderView();
+    const classes = screen.getByRole("button", { name: /上传资料/ }).className.split(" ");
+    expect(classes).toContain("bg-accent");
+    expect(classes).not.toContain("bg-transparent");
+    expect(classes).not.toContain("border-accent");
+  });
+
   it("显示活跃解析（待处理/进行中）数量", () => {
     vi.mocked(useDocuments).mockReturnValue({
       data: [
