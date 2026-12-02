@@ -169,7 +169,7 @@ describe("MemberView", () => {
     expect(grid?.className).toContain("2xl:grid-cols-4");
   });
 
-  it("「新建会话」与成员名同一行、靠右，且用线框样式", () => {
+  it("「新建会话」与成员名同一行、靠右，且用实心样式", () => {
     setDocuments([doc("doc-1")]);
     renderView();
     const heading = screen.getByRole("heading", { name: "妈妈", level: 1 });
@@ -182,11 +182,25 @@ describe("MemberView", () => {
     expect(
       heading.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
-    // 线框而非实心：与「健康资料」页的两个按钮同一档。default variant 是
-    // bg-accent + text-white，只有 outline 带 bg-transparent，用它做判别最干净
-    // （不能断言「不含 bg-accent」——outline 的 hover 态里就有 hover:bg-accent）。
-    expect(button.className).toContain("border-accent");
-    expect(button.className).toContain("bg-transparent");
+    // 实心而非线框：档案页把「新建会话」当主 CTA，健康资料页与会话页身份条仍是线框。
+    // 判别按 token 拆——outline 的 hover:bg-accent 是 bg-accent 的子串，
+    // 对整串 className 做 toContain 会在 outline 上假通过。
+    const classes = button.className.split(" ");
+    expect(classes).toContain("bg-accent");
+    expect(classes).not.toContain("bg-transparent");
+    expect(classes).not.toContain("border-accent");
+  });
+
+  it("「最近资料」行的「上传资料」保持线框（只有健康资料页那一处改实心）", () => {
+    setDocuments([doc("doc-1")]);
+    renderView();
+    const classes = screen.getByRole("button", { name: /上传资料/ }).className.split(" ");
+    expect(classes).toContain("bg-transparent");
+    expect(classes).toContain("border-accent");
+    expect(classes).not.toContain("bg-accent");
+    // 统一 36px（Button 的 sm = h-9）
+    expect(classes).toContain("h-9");
+    expect(classes).not.toContain("h-10");
   });
 
   it("订阅当前成员的解析事件", () => {

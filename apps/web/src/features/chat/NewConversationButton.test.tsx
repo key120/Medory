@@ -102,15 +102,30 @@ describe("NewConversationButton", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("线框样式，且不额外包一层容器（Fragment：不吞掉调用点的 flex gap）", () => {
+  it("默认线框样式，且不额外包一层容器（Fragment：不吞掉调用点的 flex gap）", () => {
     const { container } = render(<NewConversationButton memberId="member-1" />);
     const button = screen.getByRole("button", { name: /新建会话/ });
 
-    // outline variant 的判别用 bg-transparent：default 是 bg-accent + text-white，
-    // 而 outline 的 hover 态里也有 hover:bg-accent，不能断言「不含 bg-accent」
-    expect(button.className).toContain("border-accent");
-    expect(button.className).toContain("bg-transparent");
+    // 判别必须按 token 拆：outline 的 hover:bg-accent / hover:text-white 分别是
+    // bg-accent / text-white 的子串，对整串 className 做 toContain 会在 outline 上假通过。
+    const classes = button.className.split(" ");
+    expect(classes).toContain("border-accent");
+    expect(classes).toContain("bg-transparent");
+    expect(classes).not.toContain("bg-accent");
+    // 三处调用点统一 36px（Button 的 sm = h-9）；size 写死在组件里，这里一次钉住三处
+    expect(classes).toContain("h-9");
+    expect(classes).not.toContain("h-10");
     // 顶层直接就是按钮本身（无错误时 Fragment 只产出它）
     expect(container.firstElementChild).toBe(button);
+  });
+
+  it('传 variant="default" 时渲染实心样式', () => {
+    render(<NewConversationButton memberId="member-1" variant="default" />);
+    const button = screen.getByRole("button", { name: /新建会话/ });
+
+    const classes = button.className.split(" ");
+    expect(classes).toContain("bg-accent");
+    expect(classes).not.toContain("bg-transparent");
+    expect(classes).not.toContain("border-accent");
   });
 });

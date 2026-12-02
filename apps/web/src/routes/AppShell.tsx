@@ -3,6 +3,7 @@ import { Outlet, useMatch, useNavigate, useParams } from "react-router-dom";
 import { PanelLeftClose, PanelLeft, Plus, LogOut } from "lucide-react";
 import type { MemberSummary } from "@medory/shared";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -132,14 +133,16 @@ export function AppShell() {
                   </TooltipTrigger>
                   <TooltipContent side="right">新建档案</TooltipContent>
                 </Tooltip>
-                {/* 搜索入口在侧栏（内容区不回添工具带）；收起态与展开态共用同一弹层内容 */}
-                <SearchPopover side="right" />
                 <CollapsedMemberMenu
                   members={members}
                   activeMemberId={memberId}
                   onEdit={setEditingMember}
                   onDelete={setDeletingMember}
                 />
+                {/* 搜索是次级入口，收起时沉到图标轨最下面；主入口（展开 / 新建档案 /
+                    档案菜单）保持在上。弹层内容与展开态共用同一个 SearchPanel，
+                    只有展开方向不同（side="right"）。 */}
+                <SearchPopover side="right" />
               </>
             ) : (
               <>
@@ -167,22 +170,24 @@ export function AppShell() {
           ) : (
             <>
               {/* 这一块只剩「新建档案」：搜索已上移到 header 的图标位。
-                  justify-center：图标与文案作为一组在按钮里居中，不再靠左贴边。
-                  rounded-pill：与全站按钮（Button 组件、各页 CTA）同一档全圆角。
+                  样式走共享 <Button variant="outline">：justify-center / rounded-pill /
+                  whitespace-nowrap / gap-2 / 图标尺寸全部由 Button base 提供，调用点
+                  不再重复声明（重复写 mr-2、h-4 w-4 是本仓已知反模式）。
                   展开动画顺畅性（这一整块是 collapsed 的条件渲染，展开首帧就整块挂载）：
-                  ① whitespace-nowrap + overflow-hidden —— 侧栏宽度做 56→280 的过渡，按钮
-                     w-full 会在窄帧里被挤，若不禁止换行「新建档案」会先卷成两行再抖开；
+                  ① wrapper 的 overflow-hidden + 按钮的 whitespace-nowrap —— 侧栏宽度做
+                     56→280 的过渡，按钮 w-full 会在窄帧里被挤，若不禁止换行「新建档案」
+                     会先卷成两行再抖开；
                   ② delay-75 fill-mode-both —— 淡入推迟到宽度过渡接近完成后再发生，
                      fill-mode-both 让延迟期间保持 opacity 0，于是那段挤压/裁剪的中间态
-                     全程不可见，只看到成形后的按钮平滑淡入。 */}
+                     全程不可见，只看到成形后的按钮平滑淡入。
+                  hover 由 outline variant 接管为 hover:bg-accent hover:text-white，
+                  取代原来手写的 hover:bg-brand——属预期替换，不是回归。 */}
               <div className="animate-in fade-in fill-mode-both overflow-hidden px-3 pb-2 delay-75 duration-75">
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(true)}
-                  className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-pill bg-accent px-3 py-2 text-sm text-white transition-colors hover:bg-brand"
-                >
-                  <Plus className="h-4 w-4" /> 新建档案
-                </button>
+                {/* size="sm"：与同批的「新建会话」「上传资料」统一 36px（Button 的 sm
+                    = h-9）。缺省 size 是 h-10（40px），会比那两处高 4px。 */}
+                <Button variant="outline" size="sm" className="w-full" onClick={() => setCreateOpen(true)}>
+                  <Plus aria-hidden /> 新建档案
+                </Button>
               </div>
               {/* px-3 与上面的「新建档案」块同一档左右留白（12px），成员树不再比它窄一档 */}
               <div className="min-h-0 flex-1 animate-in overflow-y-auto px-3 fade-in duration-200">

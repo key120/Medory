@@ -216,7 +216,7 @@ describe("AppShell member management", () => {
     expect(aside.className).not.toContain("w-[280px]");
   });
 
-  it("「新建档案」按钮用全圆角，与全站按钮一致", () => {
+  it("「新建档案」按钮用全圆角、线框，且宽度过渡的动画包装未被拆掉", () => {
     renderShell("/app/members/member-a");
 
     const button = screen.getByRole("button", { name: "新建档案" });
@@ -225,6 +225,25 @@ describe("AppShell member management", () => {
     expect(classes).not.toContain("rounded-lg");
     // 图标与文案作为一组居中
     expect(classes).toContain("justify-center");
+    // outline 而非实心；按 token 判，不整串子串匹配
+    // （outline 的 hover:bg-accent 是 bg-accent 的子串，整串 toContain 会假通过）
+    expect(classes).toContain("bg-transparent");
+    expect(classes).toContain("border-accent");
+    expect(classes).not.toContain("bg-accent");
+    // 统一 36px：Button 的 sm 尺寸就是 h-9。size 缺省会取 h-10（40px），
+    // 与同批的「新建会话」「上传资料」（都是 size="sm"）不齐。
+    expect(classes).toContain("h-9");
+    expect(classes).not.toContain("h-10");
+    // 宽度过渡的四件套仍在：wrapper 的 overflow-hidden + delay-75 + fill-mode-both，
+    // 按钮自身的 whitespace-nowrap（由 Button base 提供）。
+    // 拆掉任一件，56→280px 过渡里「新建档案」会先卷成两行再抖开——jsdom 看不见，
+    // 只能靠类名守卫。fill-mode-both 尤其不能漏：animation-fill-mode 默认是 none，
+    // 只留 delay-75 的话延迟的 75ms 里元素停在 opacity 1，挤压态照样露出来。
+    const wrapper = button.parentElement!;
+    expect(wrapper.className).toContain("overflow-hidden");
+    expect(wrapper.className).toContain("delay-75");
+    expect(wrapper.className).toContain("fill-mode-both");
+    expect(classes).toContain("whitespace-nowrap");
   });
 
   it("收起前后头像的水平位置不变（两态同 px-3、同 p-1、不居中）", async () => {
@@ -406,6 +425,21 @@ describe("AppShell 搜索入口", () => {
     expect(
       search.compareDocumentPosition(collapse) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
+  });
+
+  it("收起态图标轨顺序为 展开 / 新建档案 / 档案菜单 / 搜索（搜索在最下面）", async () => {
+    const user = userEvent.setup();
+    renderShell("/app/members/member-a");
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+
+    // 四个图标同一父容器；先钉住同父，避免「搜索被挪进别的容器」却因顺序碰巧对而漏过。
+    // Radix 的 TooltipContent / PopoverContent 走 portal 渲染到 body，不会混进这次 query。
+    const header = screen.getByRole("button", { name: "展开侧栏" }).parentElement!;
+    const labels = Array.from(header.querySelectorAll("button")).map((button) =>
+      button.getAttribute("aria-label")
+    );
+    expect(labels).toEqual(["展开侧栏", "新建档案", "打开档案菜单", "搜索"]);
+    expect(screen.getByRole("button", { name: "搜索" }).parentElement).toBe(header);
   });
 
   it("折叠态 hover 搜索图标后出现名称气泡", async () => {

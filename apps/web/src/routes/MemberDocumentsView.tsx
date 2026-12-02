@@ -49,7 +49,9 @@ export function MemberDocumentsView() {
             </span>
           )}
           <NewConversationButton memberId={memberId} />
-          <Button variant="outline" size="sm" onClick={upload.openUploadDialog}>
+          {/* 本页 header 的主 CTA 是上传资料（与档案页的新建会话对称），用实心。
+              同页的「新建会话」走组件默认 outline——两页各自的主 CTA 才是实心。 */}
+          <Button variant="default" size="sm" onClick={upload.openUploadDialog}>
             <Upload aria-hidden />
             上传资料
           </Button>
