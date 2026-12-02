@@ -230,13 +230,15 @@ describe("AppShell member management", () => {
     expect(classes).toContain("bg-transparent");
     expect(classes).toContain("border-accent");
     expect(classes).not.toContain("bg-accent");
-    // 宽度过渡的三件套仍在：wrapper 的 overflow-hidden + delay-75，
+    // 宽度过渡的四件套仍在：wrapper 的 overflow-hidden + delay-75 + fill-mode-both，
     // 按钮自身的 whitespace-nowrap（由 Button base 提供）。
     // 拆掉任一件，56→280px 过渡里「新建档案」会先卷成两行再抖开——jsdom 看不见，
-    // 只能靠类名守卫。
+    // 只能靠类名守卫。fill-mode-both 尤其不能漏：animation-fill-mode 默认是 none，
+    // 只留 delay-75 的话延迟的 75ms 里元素停在 opacity 1，挤压态照样露出来。
     const wrapper = button.parentElement!;
     expect(wrapper.className).toContain("overflow-hidden");
     expect(wrapper.className).toContain("delay-75");
+    expect(wrapper.className).toContain("fill-mode-both");
     expect(classes).toContain("whitespace-nowrap");
   });
 
