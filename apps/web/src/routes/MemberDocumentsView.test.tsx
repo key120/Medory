@@ -163,6 +163,11 @@ describe("MemberDocumentsView", () => {
     await waitFor(() =>
       expect(navigate).toHaveBeenCalledWith("/app/members/member-1/conversations/conv-9")
     );
+    // 本页的「新建会话」必须走默认 outline：只有成员档案页把它当主 CTA 改实心。
+    // token 判别——outline 的 hover:bg-accent 是 bg-accent 的子串，不能整串子串匹配。
+    const classes = screen.getByRole("button", { name: /新建会话/ }).className.split(" ");
+    expect(classes).toContain("bg-transparent");
+    expect(classes).not.toContain("bg-accent");
   });
 
   it("显示活跃解析（待处理/进行中）数量", () => {

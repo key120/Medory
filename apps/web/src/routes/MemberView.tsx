@@ -39,7 +39,9 @@ export function MemberView() {
     <div className="mx-auto max-w-6xl px-8 py-10">
       {/* 标题行右侧挂「新建会话」，与「健康资料」页的 header 同结构（那里是
           标题 + 解析计数 + 两个线框按钮）。此前它单独占一行且是实心按钮，
-          在两页之间来回切时位置和权重都会跳。 */}
+          在两页之间来回切时位置和权重都会跳。
+          variant="default"：本页把它当主 CTA 用实心；健康资料页与会话页身份条
+          走组件默认的 outline，三处的差异由各 view 的 className token 断言钉住。 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-ink">{member.name}</h1>
         <div className="flex flex-wrap items-center gap-3">
@@ -48,7 +50,7 @@ export function MemberView() {
               {activeParseCount} 份资料解析中
             </span>
           )}
-          <NewConversationButton memberId={memberId} />
+          <NewConversationButton memberId={memberId} variant="default" />
         </div>
       </div>
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
