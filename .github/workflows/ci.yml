@@ -47,11 +47,23 @@ jobs:
           workingDirectory: apps/api
 
   preview:
-    # 测试分支：上传一个 Worker Version 并给出预览 URL，不接管生产流量。
-    # 版本继承生产 Worker 的绑定与 secrets，因此测试数据会写入生产 D1/R2。
+    # 测试分支 push，或同仓库分支的 PR：上传一个 Worker Version 并给出预览 URL，
+    # 不接管生产流量。版本继承生产 Worker 的绑定与 secrets，因此测试数据会写入生产 D1/R2。
+    #
+    # PR 侧只放行 head.repo.full_name == github.repository：fork PR 拿不到仓库 secrets
+    # （GitHub 的既定行为），跑到 wrangler 上传必然 401，不如直接跳过、只留 build-test。
+    # 这也顺带保证「不会把外部代码部署到带生产绑定的 Worker 上」。
     needs: build-test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/test'
+    if: |
+      (github.event_name == 'push' && github.ref == 'refs/heads/test') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    env:
+      # tag 必须能唯一定位到一次运行：PR 用编号，直接 push test 用短 sha。
+      # PR 的 GITHUB_SHA 是合成 merge commit，在仓库里查不到，不能写进 tag。
+      PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
+      SOURCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -72,9 +84,15 @@ jobs:
         run: |
           set -euo pipefail
           short_sha=${GITHUB_SHA:0:7}
+          if [ -n "$PR_NUMBER" ]; then
+            tag="pr-${PR_NUMBER}"
+          else
+            tag="test-${short_sha}"
+          fi
+          message="${tag} (${SOURCE_REF}) @ ${short_sha}"
           output=$(npx wrangler versions upload \
-            --tag "test-$short_sha" \
-            --message "preview $short_sha" 2>&1)
+            --tag "$tag" \
+            --message "$message" 2>&1)
           printf '%s\n' "$output"
           url=$(printf '%s\n' "$output" | sed -n 's/^Version Preview URL: //p' | tail -n 1)
           if [ -z "$url" ]; then
@@ -85,6 +103,10 @@ jobs:
           {
             echo "### 测试环境预览"
             echo ""
+            echo "- 来源：\`${tag} (${SOURCE_REF})\`"
+            if [ -n "$PR_NUMBER" ]; then
+              echo "- PR: #${PR_NUMBER}"
+            fi
             echo "- 提交：\`$short_sha\`"
             echo "- 预览地址：$url"
             echo ""
