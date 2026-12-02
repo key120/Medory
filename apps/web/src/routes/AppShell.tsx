@@ -133,14 +133,16 @@ export function AppShell() {
                   </TooltipTrigger>
                   <TooltipContent side="right">新建档案</TooltipContent>
                 </Tooltip>
-                {/* 搜索入口在侧栏（内容区不回添工具带）；收起态与展开态共用同一弹层内容 */}
-                <SearchPopover side="right" />
                 <CollapsedMemberMenu
                   members={members}
                   activeMemberId={memberId}
                   onEdit={setEditingMember}
                   onDelete={setDeletingMember}
                 />
+                {/* 搜索是次级入口，收起时沉到图标轨最下面；主入口（展开 / 新建档案 /
+                    档案菜单）保持在上。弹层内容与展开态共用同一个 SearchPanel，
+                    只有展开方向不同（side="right"）。 */}
+                <SearchPopover side="right" />
               </>
             ) : (
               <>

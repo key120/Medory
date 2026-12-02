@@ -421,6 +421,21 @@ describe("AppShell 搜索入口", () => {
     ).toBeTruthy();
   });
 
+  it("收起态图标轨顺序为 展开 / 新建档案 / 档案菜单 / 搜索（搜索在最下面）", async () => {
+    const user = userEvent.setup();
+    renderShell("/app/members/member-a");
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+
+    // 四个图标同一父容器；先钉住同父，避免「搜索被挪进别的容器」却因顺序碰巧对而漏过。
+    // Radix 的 TooltipContent / PopoverContent 走 portal 渲染到 body，不会混进这次 query。
+    const header = screen.getByRole("button", { name: "展开侧栏" }).parentElement!;
+    const labels = Array.from(header.querySelectorAll("button")).map((button) =>
+      button.getAttribute("aria-label")
+    );
+    expect(labels).toEqual(["展开侧栏", "新建档案", "打开档案菜单", "搜索"]);
+    expect(screen.getByRole("button", { name: "搜索" }).parentElement).toBe(header);
+  });
+
   it("折叠态 hover 搜索图标后出现名称气泡", async () => {
     const user = userEvent.setup();
     renderShell("/app/members/member-a");
